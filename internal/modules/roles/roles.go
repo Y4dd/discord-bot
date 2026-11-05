@@ -1,0 +1,404 @@
+// Package roles implements self-assignable role panels (buttons or a dropdown).
+package roles
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/handler"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/amjadw/discord-bot/internal/app"
+)
+
+const maxOptions = 25 // 5 rows × 5 buttons, or one select menu
+
+type Module struct{ app *app.App }
+
+func New(a *app.App) *Module { return &Module{app: a} }
+
+func (m *Module) Name() string { return "roles" }
+
+type panel struct {
+	ID          int64
+	GuildID     snowflake.ID
+	ChannelID   snowflake.ID
+	MessageID   snowflake.ID
+	Title       string
+	Description string
+	Style       string
+	Exclusive   bool
+	Options     []option
+}
+
+type option struct {
+	RoleID snowflake.ID
+	Label  string
+	Emoji  string
+}
+
+func (m *Module) Commands() []discord.ApplicationCommandCreate {
+	panelOpt := discord.ApplicationCommandOptionInt{Name: "panel", Description: "Role panel", Required: true, Autocomplete: true}
+	return []discord.ApplicationCommandCreate{
+		discord.SlashCommandCreate{
+			Name: "rolepanel", Description: "Self-assignable role panels",
+			Contexts: app.GuildOnly, DefaultMemberPermissions: app.Perms(discord.PermissionManageRoles),
+			Options: []discord.ApplicationCommandOption{
+				discord.ApplicationCommandOptionSubCommand{
+					Name: "create", Description: "Post a new role panel in this channel",
+					Options: []discord.ApplicationCommandOption{
+						discord.ApplicationCommandOptionString{Name: "title", Description: "Panel title", Required: true, MaxLength: app.Ptr(100)},
+						discord.ApplicationCommandOptionString{Name: "description", Description: "Panel text", MaxLength: app.Ptr(1000)},
+						discord.ApplicationCommandOptionString{Name: "style", Description: "Buttons or a dropdown", Choices: []discord.ApplicationCommandOptionChoiceString{
+							{Name: "Buttons", Value: "buttons"}, {Name: "Dropdown", Value: "dropdown"},
+						}},
+						discord.ApplicationCommandOptionBool{Name: "exclusive", Description: "Members can pick only one role from this panel"},
+					},
+				},
+				discord.ApplicationCommandOptionSubCommand{
+					Name: "add", Description: "Add a role to a panel",
+					Options: []discord.ApplicationCommandOption{
+						panelOpt,
+						discord.ApplicationCommandOptionRole{Name: "role", Description: "Role", Required: true},
+						discord.ApplicationCommandOptionString{Name: "label", Description: "Label (default: role name)", MaxLength: app.Ptr(80)},
+						discord.ApplicationCommandOptionString{Name: "emoji", Description: "Emoji"},
+					},
+				},
+				discord.ApplicationCommandOptionSubCommand{
+					Name: "remove", Description: "Remove a role from a panel",
+					Options: []discord.ApplicationCommandOption{panelOpt, discord.ApplicationCommandOptionRole{Name: "role", Description: "Role", Required: true}},
+				},
+				discord.ApplicationCommandOptionSubCommand{
+					Name: "delete", Description: "Delete a panel and its message",
+					Options: []discord.ApplicationCommandOption{panelOpt},
+				},
+			},
+		},
+	}
+}
+
+func (m *Module) Register(r handler.Router) {
+	r.Route("/rolepanel", func(r handler.Router) {
+		r.SlashCommand("/create", m.create)
+		r.SlashCommand("/add", m.add)
+		r.SlashCommand("/remove", m.remove)
+		r.SlashCommand("/delete", m.delete)
+		for _, sub := range []string{"/add", "/remove", "/delete"} {
+			r.Autocomplete(sub, m.autocomplete)
+		}
+	})
+	r.ButtonComponent("/role-toggle/{panel}/{role}", m.toggle)
+	r.SelectMenuComponent("/role-select/{panel}", m.selectRoles)
+}
+
+// ---- storage ----
+
+func (m *Module) load(ctx context.Context, guildID snowflake.ID, id int64) (*panel, error) {
+	p := &panel{}
+	var guild, channel, message int64
+	err := m.app.DB.QueryRowContext(ctx,
+		`SELECT id, guild_id, channel_id, message_id, title, description, style, exclusive FROM role_panels WHERE id = ? AND guild_id = ?`,
+		id, int64(guildID)).Scan(&p.ID, &guild, &channel, &message, &p.Title, &p.Description, &p.Style, &p.Exclusive)
+	if err == sql.ErrNoRows {
+		return nil, app.Errorf("Role panel #%d not found.", id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.GuildID, p.ChannelID, p.MessageID = snowflake.ID(guild), snowflake.ID(channel), snowflake.ID(message)
+	rows, err := m.app.DB.QueryContext(ctx, `SELECT role_id, label, emoji FROM role_panel_options WHERE panel_id = ? ORDER BY position`, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var o option
+		var role int64
+		if err := rows.Scan(&role, &o.Label, &o.Emoji); err != nil {
+			return nil, err
+		}
+		o.RoleID = snowflake.ID(role)
+		p.Options = append(p.Options, o)
+	}
+	return p, rows.Err()
+}
+
+func (p *panel) message() (discord.Embed, []discord.LayoutComponent) {
+	desc := p.Description
+	if len(p.Options) == 0 {
+		desc += "\n\n*No roles yet. Add some with `/rolepanel add`.*"
+	} else if p.Exclusive {
+		desc += "\n\n*You can pick one role from this panel.*"
+	}
+	embed := discord.Embed{Title: p.Title, Description: strings.TrimSpace(desc), Color: app.ColorInfo,
+		Footer: &discord.EmbedFooter{Text: fmt.Sprintf("Role panel #%d", p.ID)}}
+	if len(p.Options) == 0 {
+		return embed, nil
+	}
+	if p.Style == "dropdown" {
+		opts := make([]discord.StringSelectMenuOption, len(p.Options))
+		for i, o := range p.Options {
+			opts[i] = discord.NewStringSelectMenuOption(o.Label, o.RoleID.String())
+			if e, ok := app.ParseEmoji(o.Emoji); ok {
+				opts[i] = opts[i].WithEmoji(*e)
+			}
+		}
+		maxValues := len(opts)
+		if p.Exclusive {
+			maxValues = 1
+		}
+		menu := discord.NewStringSelectMenu(fmt.Sprintf("/role-select/%d", p.ID), "Choose your roles…", opts...).
+			WithMinValues(0).WithMaxValues(maxValues)
+		return embed, []discord.LayoutComponent{discord.NewActionRow(menu)}
+	}
+	var rows []discord.LayoutComponent
+	var row []discord.InteractiveComponent
+	for _, o := range p.Options {
+		b := discord.NewSecondaryButton(o.Label, fmt.Sprintf("/role-toggle/%d/%d", p.ID, o.RoleID))
+		if e, ok := app.ParseEmoji(o.Emoji); ok {
+			b = b.WithEmoji(*e)
+		}
+		row = append(row, b)
+		if len(row) == 5 {
+			rows = append(rows, discord.NewActionRow(row...))
+			row = nil
+		}
+	}
+	if len(row) > 0 {
+		rows = append(rows, discord.NewActionRow(row...))
+	}
+	return embed, rows
+}
+
+// refresh re-renders the panel message after a change.
+func (m *Module) refresh(p *panel) error {
+	embed, components := p.message()
+	_, err := m.app.Client.Rest.UpdateMessage(p.ChannelID, p.MessageID, discord.MessageUpdate{
+		Embeds: &[]discord.Embed{embed}, Components: &components,
+	})
+	if app.IsNotFound(err) {
+		return app.Errorf("The panel's message was deleted. Delete the panel with `/rolepanel delete` and create a new one.")
+	}
+	return err
+}
+
+// ---- commands ----
+
+func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	p := &panel{GuildID: *e.GuildID(), ChannelID: e.Channel().ID(), Title: d.String("title"),
+		Description: d.String("description"), Style: "buttons", Exclusive: d.Bool("exclusive")}
+	if s, ok := d.OptString("style"); ok {
+		p.Style = s
+	}
+	res, err := m.app.DB.ExecContext(e.Ctx,
+		`INSERT INTO role_panels (guild_id, channel_id, title, description, style, exclusive) VALUES (?, ?, ?, ?, ?, ?)`,
+		int64(p.GuildID), int64(p.ChannelID), p.Title, p.Description, p.Style, p.Exclusive)
+	if err != nil {
+		return err
+	}
+	p.ID, _ = res.LastInsertId()
+	embed, components := p.message()
+	msg, err := e.Client().Rest.CreateMessage(p.ChannelID, discord.MessageCreate{Embeds: []discord.Embed{embed}, Components: components})
+	if err != nil {
+		_, _ = m.app.DB.ExecContext(e.Ctx, `DELETE FROM role_panels WHERE id = ?`, p.ID)
+		return fmt.Errorf("post panel: %w", err)
+	}
+	if _, err := m.app.DB.ExecContext(e.Ctx, `UPDATE role_panels SET message_id = ? WHERE id = ?`, int64(msg.ID), p.ID); err != nil {
+		return err
+	}
+	return e.CreateMessage(app.Success("Created role panel **#%d**. Add roles with `/rolepanel add`.", p.ID))
+}
+
+func (m *Module) add(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	p, err := m.load(e.Ctx, *e.GuildID(), int64(d.Int("panel")))
+	if err != nil {
+		return err
+	}
+	role := d.Role("role")
+	if err := app.CheckAssignable(e.Client(), *e.GuildID(), role.ID); err != nil {
+		return err
+	}
+	if role.Permissions.Has(discord.PermissionAdministrator) || role.Permissions.Has(discord.PermissionManageGuild) ||
+		role.Permissions.Has(discord.PermissionBanMembers) || role.Permissions.Has(discord.PermissionManageRoles) {
+		return app.Errorf("For safety, roles with moderation or admin permissions can't be self-assignable.")
+	}
+	if len(p.Options) >= maxOptions {
+		return app.Errorf("A panel can hold at most %d roles.", maxOptions)
+	}
+	label := strings.TrimSpace(d.String("label"))
+	if label == "" {
+		label = role.Name
+	}
+	emoji := strings.TrimSpace(d.String("emoji"))
+	if emoji != "" {
+		if _, ok := app.ParseEmoji(emoji); !ok {
+			return app.Errorf("That doesn't look like a single emoji.")
+		}
+	}
+	if _, err := m.app.DB.ExecContext(e.Ctx,
+		`INSERT INTO role_panel_options (panel_id, role_id, label, emoji, position) VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT (panel_id, role_id) DO UPDATE SET label = excluded.label, emoji = excluded.emoji`,
+		p.ID, int64(role.ID), label, emoji, len(p.Options)); err != nil {
+		return err
+	}
+	if p, err = m.load(e.Ctx, *e.GuildID(), p.ID); err != nil {
+		return err
+	}
+	if err := m.refresh(p); err != nil {
+		return err
+	}
+	return e.CreateMessage(app.Success("Added %s to panel #%d.", role.Mention(), p.ID))
+}
+
+func (m *Module) remove(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	p, err := m.load(e.Ctx, *e.GuildID(), int64(d.Int("panel")))
+	if err != nil {
+		return err
+	}
+	role := d.Role("role")
+	res, err := m.app.DB.ExecContext(e.Ctx, `DELETE FROM role_panel_options WHERE panel_id = ? AND role_id = ?`, p.ID, int64(role.ID))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return app.Errorf("%s isn't on that panel.", role.Mention())
+	}
+	if p, err = m.load(e.Ctx, *e.GuildID(), p.ID); err != nil {
+		return err
+	}
+	if err := m.refresh(p); err != nil {
+		return err
+	}
+	return e.CreateMessage(app.Success("Removed %s from panel #%d.", role.Mention(), p.ID))
+}
+
+func (m *Module) delete(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	p, err := m.load(e.Ctx, *e.GuildID(), int64(d.Int("panel")))
+	if err != nil {
+		return err
+	}
+	if p.MessageID != 0 {
+		if err := e.Client().Rest.DeleteMessage(p.ChannelID, p.MessageID); err != nil && !app.IsNotFound(err) {
+			return fmt.Errorf("delete panel message: %w", err)
+		}
+	}
+	if _, err := m.app.DB.ExecContext(e.Ctx, `DELETE FROM role_panels WHERE id = ?`, p.ID); err != nil {
+		return err
+	}
+	return e.CreateMessage(app.Success("Deleted role panel #%d.", p.ID))
+}
+
+func (m *Module) autocomplete(e *handler.AutocompleteEvent) error {
+	rows, err := m.app.DB.QueryContext(e.Ctx, `SELECT id, title FROM role_panels WHERE guild_id = ? ORDER BY id DESC LIMIT 25`, int64(*e.GuildID()))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	query := strings.ToLower(e.Data.String("panel"))
+	var choices []discord.AutocompleteChoice
+	for rows.Next() {
+		var id int64
+		var title string
+		if err := rows.Scan(&id, &title); err != nil {
+			return err
+		}
+		if query == "" || strings.Contains(strings.ToLower(title), query) || strconv.FormatInt(id, 10) == query {
+			choices = append(choices, discord.AutocompleteChoiceInt{Name: fmt.Sprintf("#%d %s", id, title), Value: int(id)})
+		}
+	}
+	return e.AutocompleteResult(choices)
+}
+
+// ---- interactions ----
+
+func (m *Module) toggle(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
+	panelID, _ := strconv.ParseInt(e.Vars["panel"], 10, 64)
+	roleID, err := snowflake.Parse(e.Vars["role"])
+	if err != nil {
+		return nil
+	}
+	p, err := m.load(e.Ctx, *e.GuildID(), panelID)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(p.Options, func(o option) bool { return o.RoleID == roleID }) {
+		return app.Errorf("That role is no longer on this panel.")
+	}
+	if err := app.CheckAssignable(e.Client(), *e.GuildID(), roleID); err != nil {
+		return err
+	}
+	guildID, userID := *e.GuildID(), e.User().ID
+	reason := rest.WithReason(fmt.Sprintf("Role panel #%d", p.ID))
+	if slices.Contains(e.Member().RoleIDs, roleID) {
+		if err := e.Client().Rest.RemoveMemberRole(guildID, userID, roleID, reason); err != nil {
+			return err
+		}
+		return e.CreateMessage(app.Ephemeral("Removed %s.", discord.RoleMention(roleID)))
+	}
+	if p.Exclusive {
+		for _, o := range p.Options {
+			if o.RoleID != roleID && slices.Contains(e.Member().RoleIDs, o.RoleID) {
+				_ = e.Client().Rest.RemoveMemberRole(guildID, userID, o.RoleID, reason)
+			}
+		}
+	}
+	if err := e.Client().Rest.AddMemberRole(guildID, userID, roleID, reason); err != nil {
+		return err
+	}
+	return e.CreateMessage(app.Ephemeral("Gave you %s.", discord.RoleMention(roleID)))
+}
+
+func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.ComponentEvent) error {
+	sel, ok := d.(discord.StringSelectMenuInteractionData)
+	if !ok {
+		return nil
+	}
+	panelID, _ := strconv.ParseInt(e.Vars["panel"], 10, 64)
+	p, err := m.load(e.Ctx, *e.GuildID(), panelID)
+	if err != nil {
+		return err
+	}
+	chosen := map[snowflake.ID]bool{}
+	for _, v := range sel.Values {
+		if id, err := snowflake.Parse(v); err == nil {
+			chosen[id] = true
+		}
+	}
+	guildID, userID := *e.GuildID(), e.User().ID
+	reason := rest.WithReason(fmt.Sprintf("Role panel #%d", p.ID))
+	var added, removed []string
+	for _, o := range p.Options {
+		has := slices.Contains(e.Member().RoleIDs, o.RoleID)
+		switch {
+		case chosen[o.RoleID] && !has:
+			if app.CheckAssignable(e.Client(), guildID, o.RoleID) != nil {
+				continue
+			}
+			if err := e.Client().Rest.AddMemberRole(guildID, userID, o.RoleID, reason); err == nil {
+				added = append(added, discord.RoleMention(o.RoleID))
+			}
+		case !chosen[o.RoleID] && has:
+			if err := e.Client().Rest.RemoveMemberRole(guildID, userID, o.RoleID, reason); err == nil {
+				removed = append(removed, discord.RoleMention(o.RoleID))
+			}
+		}
+	}
+	msg := "No changes."
+	if len(added)+len(removed) > 0 {
+		var parts []string
+		if len(added) > 0 {
+			parts = append(parts, "Added "+strings.Join(added, ", "))
+		}
+		if len(removed) > 0 {
+			parts = append(parts, "Removed "+strings.Join(removed, ", "))
+		}
+		msg = strings.Join(parts, ". ") + "."
+	}
+	return e.CreateMessage(app.Ephemeral("%s", msg))
+}

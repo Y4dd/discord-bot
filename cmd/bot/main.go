@@ -1,0 +1,144 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+	_ "time/tzdata" // embed timezone data so event timezones work in minimal containers
+
+	"github.com/disgoorg/disgo"
+	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/cache"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/disgo/gateway"
+	"github.com/disgoorg/disgo/handler"
+	"github.com/disgoorg/disgo/handler/middleware"
+	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/amjadw/discord-bot/internal/app"
+	"github.com/amjadw/discord-bot/internal/config"
+	"github.com/amjadw/discord-bot/internal/dave"
+	"github.com/amjadw/discord-bot/internal/db"
+	"github.com/amjadw/discord-bot/internal/guildcfg"
+	"github.com/amjadw/discord-bot/internal/modules"
+	"github.com/amjadw/discord-bot/internal/scheduler"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "fatal:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	slog.SetDefault(logger)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	conn, err := db.Open(ctx, cfg.DBPath)
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer conn.Close()
+
+	a := &app.App{
+		DB:        conn,
+		Scheduler: scheduler.New(conn, logger),
+		Settings:  guildcfg.NewStore(conn),
+		Config:    cfg,
+		Logger:    logger,
+	}
+	mods := modules.All(a)
+
+	router := handler.New()
+	router.Use(middleware.Go)
+	router.Error(app.ErrorHandler(logger))
+	router.DefaultContext(func() context.Context { return ctx })
+
+	var commands []discord.ApplicationCommandCreate
+	for _, m := range mods {
+		commands = append(commands, m.Commands()...)
+		m.Register(router)
+		if jm, ok := m.(app.JobModule); ok {
+			for typ, h := range jm.Jobs() {
+				a.Scheduler.Handle(typ, h)
+			}
+		}
+	}
+
+	if !dave.Enabled {
+		logger.Warn("built with -tags nodave: voice connections will not work")
+	}
+
+	client, err := disgo.New(cfg.DiscordToken,
+		bot.WithLogger(logger),
+		bot.WithGatewayConfigOpts(gateway.WithIntents(
+			gateway.IntentGuilds,
+			gateway.IntentGuildMembers, // privileged: enable "Server Members Intent" in the developer portal
+			gateway.IntentGuildModeration,
+			gateway.IntentGuildMessages,
+			gateway.IntentMessageContent, // privileged: needed for starboard text and ticket transcripts
+			gateway.IntentGuildMessageReactions,
+			gateway.IntentGuildVoiceStates,
+			gateway.IntentGuildScheduledEvents,
+		)),
+		bot.WithCacheConfigOpts(cache.WithCaches(
+			cache.FlagGuilds, cache.FlagChannels, cache.FlagRoles, cache.FlagMembers, cache.FlagVoiceStates,
+		)),
+		bot.WithVoiceManagerConfigOpts(dave.VoiceOpts()...),
+		bot.WithEventListeners(router),
+		bot.WithEventListenerFunc(func(e *events.Ready) {
+			logger.Info("connected", slog.String("user", e.User.Username), slog.Int("guilds", len(e.Guilds)))
+		}),
+	)
+	if err != nil {
+		return fmt.Errorf("create client: %w", err)
+	}
+	a.Client = client
+	for _, m := range mods {
+		if lm, ok := m.(app.ListenerModule); ok {
+			client.AddEventListeners(lm.Listeners()...)
+		}
+	}
+
+	var guildIDs []snowflake.ID
+	if cfg.DevGuildID != 0 {
+		guildIDs = []snowflake.ID{cfg.DevGuildID}
+	}
+	if err := handler.SyncCommands(client, commands, guildIDs); err != nil {
+		return fmt.Errorf("sync commands: %w", err)
+	}
+	logger.Info("synced commands", slog.Int("count", len(commands)), slog.Bool("dev_guild", cfg.DevGuildID != 0))
+
+	if err := client.OpenGateway(ctx); err != nil {
+		return fmt.Errorf("open gateway: %w", err)
+	}
+	for _, m := range mods {
+		if sm, ok := m.(app.StarterModule); ok {
+			if err := sm.Start(); err != nil {
+				return fmt.Errorf("start %s: %w", m.Name(), err)
+			}
+		}
+	}
+	go a.Scheduler.Run(ctx)
+
+	logger.Info("bot is running, press Ctrl-C to stop")
+	<-ctx.Done()
+	logger.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client.Close(shutdownCtx)
+	return nil
+}

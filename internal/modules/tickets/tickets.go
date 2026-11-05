@@ -1,0 +1,292 @@
+// Package tickets opens private support threads from a panel button and archives them with a transcript.
+package tickets
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/handler"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/amjadw/discord-bot/internal/app"
+)
+
+const maxTranscriptMessages = 2000
+
+type Module struct{ app *app.App }
+
+func New(a *app.App) *Module { return &Module{app: a} }
+
+func (m *Module) Name() string { return "tickets" }
+
+func (m *Module) Commands() []discord.ApplicationCommandCreate {
+	return []discord.ApplicationCommandCreate{
+		discord.SlashCommandCreate{
+			Name: "ticket", Description: "Support tickets", Contexts: app.GuildOnly,
+			Options: []discord.ApplicationCommandOption{
+				discord.ApplicationCommandOptionSubCommand{Name: "panel", Description: "Post a 'open ticket' button here (needs Manage Server)",
+					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionString{Name: "message", Description: "Panel text", MaxLength: app.Ptr(1500)}}},
+				discord.ApplicationCommandOptionSubCommand{Name: "close", Description: "Close this ticket",
+					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionString{Name: "reason", Description: "Reason", MaxLength: app.Ptr(300)}}},
+				discord.ApplicationCommandOptionSubCommand{Name: "add", Description: "Add someone to this ticket",
+					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionUser{Name: "user", Description: "Member", Required: true}}},
+			},
+		},
+	}
+}
+
+func (m *Module) Register(r handler.Router) {
+	r.Route("/ticket", func(r handler.Router) {
+		r.SlashCommand("/panel", m.panel)
+		r.SlashCommand("/close", m.closeCmd)
+		r.SlashCommand("/add", m.add)
+	})
+	r.ButtonComponent("/ticket-open", m.open)
+	r.ButtonComponent("/ticket-close/{id}", m.closeButton)
+}
+
+type ticket struct {
+	ID       int64
+	GuildID  snowflake.ID
+	ThreadID snowflake.ID
+	OpenerID snowflake.ID
+	Status   string
+}
+
+func (m *Module) byThread(ctx context.Context, threadID snowflake.ID) (*ticket, error) {
+	return m.query(ctx, `WHERE thread_id = ?`, int64(threadID))
+}
+
+func (m *Module) query(ctx context.Context, where string, args ...any) (*ticket, error) {
+	t := &ticket{}
+	var guild, thread, opener int64
+	err := m.app.DB.QueryRowContext(ctx, `SELECT id, guild_id, thread_id, opener_id, status FROM tickets `+where, args...).
+		Scan(&t.ID, &guild, &thread, &opener, &t.Status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	t.GuildID, t.ThreadID, t.OpenerID = snowflake.ID(guild), snowflake.ID(thread), snowflake.ID(opener)
+	return t, nil
+}
+
+func (m *Module) panel(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	if !e.Member().Permissions.Has(discord.PermissionManageGuild) {
+		return app.Errorf("You need **Manage Server** to post a ticket panel.")
+	}
+	cfg, err := m.app.Settings.Get(e.Ctx, *e.GuildID())
+	if err != nil {
+		return err
+	}
+	if cfg.TicketSupportRole == 0 {
+		return app.Errorf("Set a support role first with `/config tickets`.")
+	}
+	text := strings.TrimSpace(d.String("message"))
+	if text == "" {
+		text = "Need help? Click the button below to open a private ticket with the support team."
+	}
+	if _, err := e.Client().Rest.CreateMessage(e.Channel().ID(), discord.MessageCreate{
+		Embeds:     []discord.Embed{{Title: "🎫 Support", Description: text, Color: app.ColorInfo}},
+		Components: []discord.LayoutComponent{discord.NewActionRow(discord.NewPrimaryButton("Open a ticket", "/ticket-open"))},
+	}); err != nil {
+		return fmt.Errorf("post panel: %w", err)
+	}
+	return e.CreateMessage(app.Success("Ticket panel posted."))
+}
+
+func (m *Module) open(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
+	guildID, user := *e.GuildID(), e.User()
+	cfg, err := m.app.Settings.Get(e.Ctx, guildID)
+	if err != nil {
+		return err
+	}
+	if cfg.TicketSupportRole == 0 {
+		return app.Errorf("Tickets aren't configured right now.")
+	}
+	if existing, err := m.query(e.Ctx, `WHERE guild_id = ? AND opener_id = ? AND status = 'open'`, int64(guildID), int64(user.ID)); err != nil {
+		return err
+	} else if existing != nil {
+		return app.Errorf("You already have an open ticket: %s", discord.ChannelMention(existing.ThreadID))
+	}
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
+	thread, err := e.Client().Rest.CreateThread(e.Channel().ID(), discord.GuildPrivateThreadCreate{
+		Name:                "ticket-" + strings.ToLower(user.Username),
+		AutoArchiveDuration: discord.AutoArchiveDuration1w,
+		Invitable:           app.Ptr(false),
+	})
+	if err != nil {
+		if app.IsForbidden(err) {
+			return app.Errorf("I need **Create Private Threads** and **Send Messages in Threads** permissions here.")
+		}
+		return fmt.Errorf("create thread: %w", err)
+	}
+	res, err := m.app.DB.ExecContext(e.Ctx, `INSERT INTO tickets (guild_id, thread_id, opener_id, created_at) VALUES (?, ?, ?, ?)`,
+		int64(guildID), int64(thread.ID()), int64(user.ID), time.Now().Unix())
+	if err != nil {
+		return err
+	}
+	id, _ := res.LastInsertId()
+	_ = e.Client().Rest.AddThreadMember(thread.ID(), user.ID)
+	// Mentioning the support role in a private thread adds its members.
+	if _, err := e.Client().Rest.CreateMessage(thread.ID(), discord.MessageCreate{
+		Content: fmt.Sprintf("%s %s", user.Mention(), discord.RoleMention(cfg.TicketSupportRole)),
+		Embeds: []discord.Embed{{
+			Title:       fmt.Sprintf("Ticket #%d", id),
+			Description: "Thanks for reaching out! Describe your issue and the support team will be with you shortly.",
+			Color:       app.ColorInfo,
+		}},
+		Components:      []discord.LayoutComponent{discord.NewActionRow(discord.NewDangerButton("Close ticket", fmt.Sprintf("/ticket-close/%d", id)))},
+		AllowedMentions: &discord.AllowedMentions{Users: []snowflake.ID{user.ID}, Roles: []snowflake.ID{cfg.TicketSupportRole}},
+	}); err != nil {
+		return fmt.Errorf("post ticket intro: %w", err)
+	}
+	msg := "🎫 Your ticket is open: " + discord.ChannelMention(thread.ID())
+	_, err = e.UpdateInteractionResponse(discord.MessageUpdate{Content: &msg})
+	return err
+}
+
+// canClose: the opener, support staff, or anyone with Manage Threads.
+func canClose(t *ticket, member *discord.ResolvedMember, supportRole snowflake.ID) bool {
+	return member.User.ID == t.OpenerID || slices.Contains(member.RoleIDs, supportRole) ||
+		member.Permissions.Has(discord.PermissionManageThreads)
+}
+
+func (m *Module) closeCmd(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	t, err := m.byThread(e.Ctx, e.Channel().ID())
+	if err != nil {
+		return err
+	}
+	if t == nil || t.Status != "open" {
+		return app.Errorf("Use this inside an open ticket thread.")
+	}
+	return m.close(e.Ctx, e, t, d.String("reason"))
+}
+
+func (m *Module) closeButton(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
+	id, _ := strconv.ParseInt(e.Vars["id"], 10, 64)
+	t, err := m.query(e.Ctx, `WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if t == nil || t.Status != "open" {
+		return app.Errorf("This ticket is already closed.")
+	}
+	return m.close(e.Ctx, e, t, "")
+}
+
+// responder is the subset of command/component events that close needs.
+type responder interface {
+	Member() *discord.ResolvedMember
+	User() discord.User
+	ApplicationID() snowflake.ID
+	Token() string
+	DeferCreateMessage(ephemeral bool, opts ...rest.RequestOpt) error
+}
+
+func (m *Module) close(ctx context.Context, e responder, t *ticket, reason string) error {
+	cfg, err := m.app.Settings.Get(ctx, t.GuildID)
+	if err != nil {
+		return err
+	}
+	if !canClose(t, e.Member(), cfg.TicketSupportRole) {
+		return app.Errorf("Only the ticket opener or support staff can close this ticket.")
+	}
+	if err := e.DeferCreateMessage(false); err != nil {
+		return err
+	}
+	if _, err := m.app.DB.ExecContext(ctx, `UPDATE tickets SET status = 'closed', closed_at = ? WHERE id = ?`, time.Now().Unix(), t.ID); err != nil {
+		return err
+	}
+	if cfg.TicketLogChannel != 0 {
+		transcript, count, err := m.transcript(t.ThreadID)
+		if err == nil {
+			desc := fmt.Sprintf("Opened by %s · closed by %s · %d messages", discord.UserMention(t.OpenerID), e.User().Mention(), count)
+			if reason != "" {
+				desc += "\nReason: " + reason
+			}
+			_, _ = m.app.Client.Rest.CreateMessage(cfg.TicketLogChannel, discord.MessageCreate{
+				Embeds:          []discord.Embed{{Title: fmt.Sprintf("Ticket #%d closed", t.ID), Description: desc, Color: app.ColorWarn}},
+				Files:           []*discord.File{discord.NewFile(fmt.Sprintf("ticket-%d.txt", t.ID), "", bytes.NewReader(transcript))},
+				AllowedMentions: &discord.AllowedMentions{},
+			})
+		}
+	}
+	text := "🔒 Ticket closed by " + e.User().Mention()
+	if reason != "" {
+		text += ": " + reason
+	}
+	if _, err := m.app.Client.Rest.UpdateInteractionResponse(e.ApplicationID(), e.Token(), discord.MessageUpdate{
+		Content: &text, AllowedMentions: &discord.AllowedMentions{},
+	}); err != nil {
+		return err
+	}
+	_, err = m.app.Client.Rest.UpdateChannel(t.ThreadID, discord.GuildThreadUpdate{Archived: app.Ptr(true), Locked: app.Ptr(true)})
+	return err
+}
+
+// transcript renders the thread's messages oldest-first as plain text.
+func (m *Module) transcript(threadID snowflake.ID) ([]byte, int, error) {
+	var all []discord.Message
+	before := snowflake.ID(0)
+	for len(all) < maxTranscriptMessages {
+		batch, err := m.app.Client.Rest.GetMessages(threadID, 0, before, 0, 100)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		all = append(all, batch...)
+		before = batch[len(batch)-1].ID
+	}
+	slices.Reverse(all)
+	var b bytes.Buffer
+	for _, msg := range all {
+		fmt.Fprintf(&b, "[%s] %s: %s", msg.CreatedAt.UTC().Format("2006-01-02 15:04:05"), msg.Author.Username, msg.Content)
+		for _, emb := range msg.Embeds {
+			if emb.Title != "" || emb.Description != "" {
+				fmt.Fprintf(&b, " [embed: %s %s]", emb.Title, emb.Description)
+			}
+		}
+		for _, a := range msg.Attachments {
+			fmt.Fprintf(&b, " [attachment: %s]", a.URL)
+		}
+		b.WriteByte('\n')
+	}
+	return b.Bytes(), len(all), nil
+}
+
+func (m *Module) add(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	t, err := m.byThread(e.Ctx, e.Channel().ID())
+	if err != nil {
+		return err
+	}
+	if t == nil || t.Status != "open" {
+		return app.Errorf("Use this inside an open ticket thread.")
+	}
+	cfg, err := m.app.Settings.Get(e.Ctx, t.GuildID)
+	if err != nil {
+		return err
+	}
+	if !canClose(t, e.Member(), cfg.TicketSupportRole) {
+		return app.Errorf("Only the ticket opener or support staff can add people.")
+	}
+	user := d.User("user")
+	if err := e.Client().Rest.AddThreadMember(t.ThreadID, user.ID); err != nil {
+		return fmt.Errorf("add thread member: %w", err)
+	}
+	return e.CreateMessage(discord.MessageCreate{Content: "➕ Added " + user.Mention() + " to the ticket."})
+}

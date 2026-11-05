@@ -1,0 +1,142 @@
+// Package guildcfg stores per-guild settings as a JSON document with an in-memory cache.
+package guildcfg
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"sync"
+
+	"github.com/disgoorg/snowflake/v2"
+)
+
+// Settings is the per-guild configuration. Zero values mean "not configured".
+// Add new fields freely: they are stored as JSON, so no migration is needed.
+type Settings struct {
+	// Moderation
+	ModLogChannel snowflake.ID `json:"mod_log_channel,omitempty"`
+	// Warn escalation: at WarnTimeoutAt active warnings, time out for WarnTimeoutMinutes; at WarnBanAt, ban. 0 disables.
+	WarnTimeoutAt      int `json:"warn_timeout_at,omitempty"`
+	WarnTimeoutMinutes int `json:"warn_timeout_minutes,omitempty"`
+	WarnBanAt          int `json:"warn_ban_at,omitempty"`
+
+	// Onboarding
+	WelcomeChannel snowflake.ID   `json:"welcome_channel,omitempty"`
+	WelcomeMessage string         `json:"welcome_message,omitempty"`
+	GoodbyeMessage string         `json:"goodbye_message,omitempty"`
+	AutoRoles      []snowflake.ID `json:"auto_roles,omitempty"`
+	VerifyRole     snowflake.ID   `json:"verify_role,omitempty"`
+
+	// Engagement
+	StarboardChannel   snowflake.ID         `json:"starboard_channel,omitempty"`
+	StarboardEmoji     string               `json:"starboard_emoji,omitempty"`
+	StarboardThreshold int                  `json:"starboard_threshold,omitempty"`
+	LevelingEnabled    bool                 `json:"leveling_enabled,omitempty"`
+	LevelUpChannel     snowflake.ID         `json:"level_up_channel,omitempty"`
+	LevelRewards       map[int]snowflake.ID `json:"level_rewards,omitempty"`
+
+	// Utility
+	TicketSupportRole snowflake.ID `json:"ticket_support_role,omitempty"`
+	TicketLogChannel  snowflake.ID `json:"ticket_log_channel,omitempty"`
+	BirthdayChannel   snowflake.ID `json:"birthday_channel,omitempty"`
+	BirthdayRole      snowflake.ID `json:"birthday_role,omitempty"`
+
+	// Music
+	DJRole snowflake.ID `json:"dj_role,omitempty"`
+}
+
+const (
+	DefaultStarboardEmoji     = "⭐"
+	DefaultStarboardThreshold = 3
+	DefaultWelcomeMessage     = "Welcome to **{server}**, {user}! You are member #{count}."
+	DefaultGoodbyeMessage     = "**{username}** has left the server."
+)
+
+func (s Settings) StarEmoji() string {
+	if s.StarboardEmoji == "" {
+		return DefaultStarboardEmoji
+	}
+	return s.StarboardEmoji
+}
+
+func (s Settings) StarThreshold() int {
+	if s.StarboardThreshold <= 0 {
+		return DefaultStarboardThreshold
+	}
+	return s.StarboardThreshold
+}
+
+type Store struct {
+	db    *sql.DB
+	mu    sync.Mutex
+	cache map[snowflake.ID]Settings
+}
+
+func NewStore(db *sql.DB) *Store {
+	return &Store{db: db, cache: map[snowflake.ID]Settings{}}
+}
+
+// Get returns the guild's settings (zero Settings if none saved).
+func (s *Store) Get(ctx context.Context, guildID snowflake.ID) (Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.load(ctx, guildID)
+}
+
+func (s *Store) load(ctx context.Context, guildID snowflake.ID) (Settings, error) {
+	if cfg, ok := s.cache[guildID]; ok {
+		return clone(cfg), nil
+	}
+	var data string
+	err := s.db.QueryRowContext(ctx, `SELECT data FROM guild_settings WHERE guild_id = ?`, int64(guildID)).Scan(&data)
+	var cfg Settings
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return cfg, err
+	default:
+		if err := json.Unmarshal([]byte(data), &cfg); err != nil {
+			return cfg, err
+		}
+	}
+	s.cache[guildID] = cfg
+	return clone(cfg), nil
+}
+
+// Update atomically applies fn to the guild's settings and persists the result.
+func (s *Store) Update(ctx context.Context, guildID snowflake.ID, fn func(*Settings)) (Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg, err := s.load(ctx, guildID)
+	if err != nil {
+		return cfg, err
+	}
+	fn(&cfg)
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return cfg, err
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO guild_settings (guild_id, data) VALUES (?, ?)
+		 ON CONFLICT (guild_id) DO UPDATE SET data = excluded.data`, int64(guildID), string(data)); err != nil {
+		return cfg, err
+	}
+	s.cache[guildID] = clone(cfg)
+	return cfg, nil
+}
+
+// clone deep-copies the reference-typed fields so callers can't mutate the cache.
+func clone(s Settings) Settings {
+	if s.AutoRoles != nil {
+		s.AutoRoles = append([]snowflake.ID(nil), s.AutoRoles...)
+	}
+	if s.LevelRewards != nil {
+		m := make(map[int]snowflake.ID, len(s.LevelRewards))
+		for k, v := range s.LevelRewards {
+			m[k] = v
+		}
+		s.LevelRewards = m
+	}
+	return s
+}

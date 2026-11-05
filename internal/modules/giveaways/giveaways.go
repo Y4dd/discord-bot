@@ -1,0 +1,382 @@
+// Package giveaways runs button-entry giveaways that end via the scheduler.
+package giveaways
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/handler"
+	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/amjadw/discord-bot/internal/app"
+	"github.com/amjadw/discord-bot/internal/scheduler"
+)
+
+const jobEnd = "giveaways.end"
+
+type Module struct{ app *app.App }
+
+func New(a *app.App) *Module { return &Module{app: a} }
+
+func (m *Module) Name() string { return "giveaways" }
+
+type giveaway struct {
+	ID        int64
+	GuildID   snowflake.ID
+	ChannelID snowflake.ID
+	MessageID snowflake.ID
+	Prize     string
+	Winners   int
+	HostID    snowflake.ID
+	EndsAt    time.Time
+	Status    string
+	WinnerIDs []snowflake.ID
+}
+
+func (m *Module) Commands() []discord.ApplicationCommandCreate {
+	idOpt := discord.ApplicationCommandOptionInt{Name: "giveaway", Description: "Giveaway", Required: true, Autocomplete: true}
+	return []discord.ApplicationCommandCreate{
+		discord.SlashCommandCreate{
+			Name: "giveaway", Description: "Run giveaways", Contexts: app.GuildOnly,
+			DefaultMemberPermissions: app.Perms(discord.PermissionManageGuild),
+			Options: []discord.ApplicationCommandOption{
+				discord.ApplicationCommandOptionSubCommand{
+					Name: "start", Description: "Start a giveaway in this channel",
+					Options: []discord.ApplicationCommandOption{
+						discord.ApplicationCommandOptionString{Name: "prize", Description: "What's being given away", Required: true, MaxLength: app.Ptr(200)},
+						discord.ApplicationCommandOptionString{Name: "duration", Description: "How long it runs, e.g. 1h, 2d", Required: true},
+						discord.ApplicationCommandOptionInt{Name: "winners", Description: "Number of winners (default 1)", MinValue: app.Ptr(1), MaxValue: app.Ptr(20)},
+					},
+				},
+				discord.ApplicationCommandOptionSubCommand{Name: "end", Description: "End a giveaway now", Options: []discord.ApplicationCommandOption{idOpt}},
+				discord.ApplicationCommandOptionSubCommand{
+					Name: "reroll", Description: "Pick new winners for an ended giveaway",
+					Options: []discord.ApplicationCommandOption{idOpt,
+						discord.ApplicationCommandOptionInt{Name: "winners", Description: "How many to reroll (default: all)", MinValue: app.Ptr(1), MaxValue: app.Ptr(20)}},
+				},
+			},
+		},
+	}
+}
+
+func (m *Module) Register(r handler.Router) {
+	r.Route("/giveaway", func(r handler.Router) {
+		r.SlashCommand("/start", m.start)
+		r.SlashCommand("/end", m.endNow)
+		r.SlashCommand("/reroll", m.reroll)
+		r.Autocomplete("/end", m.autocomplete("running"))
+		r.Autocomplete("/reroll", m.autocomplete("ended"))
+	})
+	r.ButtonComponent("/giveaway-enter/{id}", m.enter)
+}
+
+func (m *Module) Jobs() map[string]scheduler.HandlerFunc {
+	return map[string]scheduler.HandlerFunc{jobEnd: m.runEnd}
+}
+
+// ---- storage ----
+
+func (m *Module) load(ctx context.Context, id int64) (*giveaway, error) {
+	g := &giveaway{}
+	var guild, channel, msg, host, ends int64
+	var winners string
+	err := m.app.DB.QueryRowContext(ctx,
+		`SELECT id, guild_id, channel_id, message_id, prize, winners, host_id, ends_at, status, winner_ids FROM giveaways WHERE id = ?`, id).
+		Scan(&g.ID, &guild, &channel, &msg, &g.Prize, &g.Winners, &host, &ends, &g.Status, &winners)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	g.GuildID, g.ChannelID, g.MessageID, g.HostID = snowflake.ID(guild), snowflake.ID(channel), snowflake.ID(msg), snowflake.ID(host)
+	g.EndsAt = time.Unix(ends, 0)
+	for _, s := range strings.Split(winners, ",") {
+		if id, err := snowflake.Parse(s); err == nil {
+			g.WinnerIDs = append(g.WinnerIDs, id)
+		}
+	}
+	return g, nil
+}
+
+func (m *Module) loadInGuild(ctx context.Context, guildID snowflake.ID, id int64) (*giveaway, error) {
+	g, err := m.load(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if g == nil || g.GuildID != guildID {
+		return nil, app.Errorf("Giveaway #%d not found.", id)
+	}
+	return g, nil
+}
+
+func (m *Module) entries(ctx context.Context, id int64) ([]snowflake.ID, error) {
+	rows, err := m.app.DB.QueryContext(ctx, `SELECT user_id FROM giveaway_entries WHERE giveaway_id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []snowflake.ID
+	for rows.Next() {
+		var uid int64
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		out = append(out, snowflake.ID(uid))
+	}
+	return out, rows.Err()
+}
+
+func (m *Module) entryCount(ctx context.Context, id int64) int {
+	var n int
+	_ = m.app.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM giveaway_entries WHERE giveaway_id = ?`, id).Scan(&n)
+	return n
+}
+
+// ---- rendering ----
+
+func (g *giveaway) embed(entries int) discord.Embed {
+	desc := fmt.Sprintf("Click the button to enter!\n\nEnds %s (%s)\nHosted by %s\nWinners: **%d** · Entries: **%d**",
+		app.Timestamp(g.EndsAt, "R"), app.Timestamp(g.EndsAt, "f"), discord.UserMention(g.HostID), g.Winners, entries)
+	color := app.ColorInfo
+	if g.Status == "ended" {
+		color = app.ColorSuccess
+		winners := "No valid entries 😢"
+		if len(g.WinnerIDs) > 0 {
+			winners = mentions(g.WinnerIDs)
+		}
+		desc = fmt.Sprintf("Ended %s\nHosted by %s\nEntries: **%d**\n\n🏆 **Winners:** %s",
+			app.Timestamp(g.EndsAt, "R"), discord.UserMention(g.HostID), entries, winners)
+	}
+	return discord.Embed{Title: "🎉 " + g.Prize, Description: desc, Color: color,
+		Footer: &discord.EmbedFooter{Text: fmt.Sprintf("Giveaway #%d", g.ID)}}
+}
+
+func (g *giveaway) components() []discord.LayoutComponent {
+	btn := discord.NewPrimaryButton("🎉 Enter", fmt.Sprintf("/giveaway-enter/%d", g.ID))
+	if g.Status == "ended" {
+		btn = btn.AsDisabled()
+	}
+	return []discord.LayoutComponent{discord.NewActionRow(btn)}
+}
+
+func mentions(ids []snowflake.ID) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = discord.UserMention(id)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// ---- commands ----
+
+func (m *Module) start(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	dur, err := app.ParseDuration(d.String("duration"))
+	if err != nil {
+		return app.Errorf("Invalid duration: %v", err)
+	}
+	if dur < time.Minute || dur > 60*24*time.Hour {
+		return app.Errorf("Giveaways must run between 1 minute and 60 days.")
+	}
+	winners := 1
+	if w, ok := d.OptInt("winners"); ok {
+		winners = w
+	}
+	g := &giveaway{GuildID: *e.GuildID(), ChannelID: e.Channel().ID(), Prize: d.String("prize"), Winners: winners,
+		HostID: e.User().ID, EndsAt: time.Now().Add(dur).Truncate(time.Second), Status: "running"}
+	res, err := m.app.DB.ExecContext(e.Ctx,
+		`INSERT INTO giveaways (guild_id, channel_id, prize, winners, host_id, ends_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		int64(g.GuildID), int64(g.ChannelID), g.Prize, g.Winners, int64(g.HostID), g.EndsAt.Unix())
+	if err != nil {
+		return err
+	}
+	g.ID, _ = res.LastInsertId()
+	msg, err := e.Client().Rest.CreateMessage(g.ChannelID, discord.MessageCreate{
+		Embeds: []discord.Embed{g.embed(0)}, Components: g.components(), AllowedMentions: &discord.AllowedMentions{},
+	})
+	if err != nil {
+		_, _ = m.app.DB.ExecContext(e.Ctx, `DELETE FROM giveaways WHERE id = ?`, g.ID)
+		return fmt.Errorf("post giveaway: %w", err)
+	}
+	if _, err := m.app.DB.ExecContext(e.Ctx, `UPDATE giveaways SET message_id = ? WHERE id = ?`, int64(msg.ID), g.ID); err != nil {
+		return err
+	}
+	if _, err := m.app.Scheduler.Schedule(e.Ctx, jobEnd, g.EndsAt, map[string]int64{"id": g.ID},
+		scheduler.ScheduleOpts{GuildID: g.GuildID, Key: fmt.Sprintf("giveaway:%d", g.ID)}); err != nil {
+		return err
+	}
+	return e.CreateMessage(app.Success("Giveaway **#%d** started.", g.ID))
+}
+
+func (m *Module) enter(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
+	id, _ := strconv.ParseInt(e.Vars["id"], 10, 64)
+	g, err := m.load(e.Ctx, id)
+	if err != nil {
+		return err
+	}
+	if g == nil || g.Status != "running" || time.Now().After(g.EndsAt) {
+		return app.Errorf("This giveaway has ended.")
+	}
+	res, err := m.app.DB.ExecContext(e.Ctx, `INSERT INTO giveaway_entries (giveaway_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING`, g.ID, int64(e.User().ID))
+	if err != nil {
+		return err
+	}
+	msg := "🎉 You're entered! Good luck."
+	if n, _ := res.RowsAffected(); n == 0 {
+		if _, err := m.app.DB.ExecContext(e.Ctx, `DELETE FROM giveaway_entries WHERE giveaway_id = ? AND user_id = ?`, g.ID, int64(e.User().ID)); err != nil {
+			return err
+		}
+		msg = "You left the giveaway."
+	}
+	_, _ = e.Client().Rest.UpdateMessage(g.ChannelID, g.MessageID, discord.MessageUpdate{
+		Embeds: &[]discord.Embed{g.embed(m.entryCount(e.Ctx, g.ID))},
+	})
+	return e.CreateMessage(app.Ephemeral("%s", msg))
+}
+
+func (m *Module) runEnd(ctx context.Context, job scheduler.Job) error {
+	var p struct{ ID int64 }
+	if err := job.Decode(&p); err != nil {
+		return nil
+	}
+	return m.finish(ctx, p.ID)
+}
+
+// finish picks winners, edits the giveaway message and announces the result.
+func (m *Module) finish(ctx context.Context, id int64) error {
+	g, err := m.load(ctx, id)
+	if err != nil || g == nil || g.Status != "running" {
+		return err
+	}
+	entries, err := m.entries(ctx, g.ID)
+	if err != nil {
+		return err
+	}
+	g.WinnerIDs = pick(entries, g.Winners, nil)
+	g.Status = "ended"
+	g.EndsAt = time.Now()
+	if err := m.saveResult(ctx, g); err != nil {
+		return err
+	}
+	m.announce(g, len(entries), "")
+	return nil
+}
+
+func (m *Module) saveResult(ctx context.Context, g *giveaway) error {
+	ids := make([]string, len(g.WinnerIDs))
+	for i, id := range g.WinnerIDs {
+		ids[i] = id.String()
+	}
+	_, err := m.app.DB.ExecContext(ctx, `UPDATE giveaways SET status = ?, winner_ids = ?, ends_at = ? WHERE id = ?`,
+		g.Status, strings.Join(ids, ","), g.EndsAt.Unix(), g.ID)
+	return err
+}
+
+func (m *Module) announce(g *giveaway, entries int, prefix string) {
+	_, _ = m.app.Client.Rest.UpdateMessage(g.ChannelID, g.MessageID, discord.MessageUpdate{
+		Embeds: &[]discord.Embed{g.embed(entries)}, Components: app.Ptr(g.components()),
+	})
+	text := fmt.Sprintf("%sNo one entered the giveaway for **%s**.", prefix, g.Prize)
+	if len(g.WinnerIDs) > 0 {
+		text = fmt.Sprintf("%s🎉 Congratulations %s! You won **%s**!", prefix, mentions(g.WinnerIDs), g.Prize)
+	}
+	_, _ = m.app.Client.Rest.CreateMessage(g.ChannelID, discord.MessageCreate{
+		Content:          text,
+		AllowedMentions:  &discord.AllowedMentions{Users: g.WinnerIDs},
+		MessageReference: &discord.MessageReference{MessageID: &g.MessageID, FailIfNotExists: false},
+	})
+}
+
+// pick chooses up to n distinct users from pool, excluding any in exclude.
+func pick(pool []snowflake.ID, n int, exclude []snowflake.ID) []snowflake.ID {
+	skip := map[snowflake.ID]bool{}
+	for _, id := range exclude {
+		skip[id] = true
+	}
+	var candidates []snowflake.ID
+	for _, id := range pool {
+		if !skip[id] {
+			candidates = append(candidates, id)
+		}
+	}
+	rand.Shuffle(len(candidates), func(i, j int) { candidates[i], candidates[j] = candidates[j], candidates[i] })
+	if len(candidates) > n {
+		candidates = candidates[:n]
+	}
+	return candidates
+}
+
+func (m *Module) endNow(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	g, err := m.loadInGuild(e.Ctx, *e.GuildID(), int64(d.Int("giveaway")))
+	if err != nil {
+		return err
+	}
+	if g.Status != "running" {
+		return app.Errorf("That giveaway already ended. Use `/giveaway reroll` to pick new winners.")
+	}
+	_, _ = m.app.Scheduler.CancelKey(e.Ctx, fmt.Sprintf("giveaway:%d", g.ID))
+	if err := m.finish(e.Ctx, g.ID); err != nil {
+		return err
+	}
+	return e.CreateMessage(app.Success("Ended giveaway #%d.", g.ID))
+}
+
+func (m *Module) reroll(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	g, err := m.loadInGuild(e.Ctx, *e.GuildID(), int64(d.Int("giveaway")))
+	if err != nil {
+		return err
+	}
+	if g.Status != "ended" {
+		return app.Errorf("That giveaway is still running.")
+	}
+	entries, err := m.entries(e.Ctx, g.ID)
+	if err != nil {
+		return err
+	}
+	n := g.Winners
+	if v, ok := d.OptInt("winners"); ok {
+		n = v
+	}
+	fresh := pick(entries, n, g.WinnerIDs)
+	if len(fresh) == 0 {
+		return app.Errorf("There are no other entrants to pick from.")
+	}
+	g.WinnerIDs = fresh
+	if err := m.saveResult(e.Ctx, g); err != nil {
+		return err
+	}
+	m.announce(g, len(entries), "🔄 Reroll! ")
+	return e.CreateMessage(app.Success("Rerolled giveaway #%d.", g.ID))
+}
+
+func (m *Module) autocomplete(status string) handler.AutocompleteHandler {
+	return func(e *handler.AutocompleteEvent) error {
+		rows, err := m.app.DB.QueryContext(e.Ctx,
+			`SELECT id, prize FROM giveaways WHERE guild_id = ? AND status = ? ORDER BY id DESC LIMIT 25`, int64(*e.GuildID()), status)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var choices []discord.AutocompleteChoice
+		for rows.Next() {
+			var id int64
+			var prize string
+			if err := rows.Scan(&id, &prize); err != nil {
+				return err
+			}
+			name := fmt.Sprintf("#%d %s", id, prize)
+			if len([]rune(name)) > 100 {
+				name = string([]rune(name)[:99]) + "…"
+			}
+			choices = append(choices, discord.AutocompleteChoiceInt{Name: name, Value: int(id)})
+		}
+		return e.AutocompleteResult(choices)
+	}
+}

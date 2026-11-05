@@ -1,0 +1,728 @@
+// Package events manages (recurring) Discord scheduled events with reminders and RSVPs.
+//
+// Discord's native scheduled events only cover one occurrence at a time here: the bot keeps the
+// recurrence rule and, when an occurrence ends, creates the next one. This supports any RRULE
+// (not just the subset Discord's native recurrence allows) and keeps timezone/DST handling local.
+package events
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/handler"
+	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/amjadw/discord-bot/internal/app"
+	"github.com/amjadw/discord-bot/internal/scheduler"
+)
+
+const (
+	jobStart  = "events.start"
+	jobEnd    = "events.end"
+	jobRemind = "events.remind"
+
+	draftTTL = 15 * time.Minute
+)
+
+type Module struct {
+	app   *app.App
+	store *Store
+
+	draftsMu sync.Mutex
+	drafts   map[string]draft
+}
+
+// draft holds /event create options while the user fills in the modal.
+type draft struct {
+	channelID snowflake.ID
+	location  string
+	tz        string
+	pingRole  snowflake.ID
+	reminders []int
+	announce  snowflake.ID
+	created   time.Time
+}
+
+func New(a *app.App) *Module {
+	return &Module{app: a, store: &Store{db: a.DB}, drafts: map[string]draft{}}
+}
+
+func (m *Module) Name() string { return "events" }
+
+func seriesOpt(desc string) discord.ApplicationCommandOption {
+	return discord.ApplicationCommandOptionInt{Name: "event", Description: desc, Required: true, Autocomplete: true}
+}
+
+func (m *Module) Commands() []discord.ApplicationCommandCreate {
+	return []discord.ApplicationCommandCreate{
+		discord.SlashCommandCreate{
+			Name: "event", Description: "Create and manage (recurring) events",
+			Contexts: app.GuildOnly, DefaultMemberPermissions: app.Perms(discord.PermissionManageEvents),
+			Options: []discord.ApplicationCommandOption{
+				discord.ApplicationCommandOptionSubCommand{
+					Name: "create", Description: "Create an event (opens a form)",
+					Options: []discord.ApplicationCommandOption{
+						discord.ApplicationCommandOptionChannel{Name: "channel", Description: "Voice or stage channel (omit for an external event)",
+							ChannelTypes: []discord.ChannelType{discord.ChannelTypeGuildVoice, discord.ChannelTypeGuildStageVoice}},
+						discord.ApplicationCommandOptionString{Name: "location", Description: "Location for external events (e.g. a URL or place)", MaxLength: app.Ptr(100)},
+						discord.ApplicationCommandOptionString{Name: "timezone", Description: "IANA timezone, e.g. Europe/London (default UTC)", Autocomplete: true},
+						discord.ApplicationCommandOptionRole{Name: "ping_role", Description: "Role to ping in reminders"},
+						discord.ApplicationCommandOptionString{Name: "reminders", Description: "When to remind, e.g. '1d, 15m' (default) or 'none'"},
+					},
+				},
+				discord.ApplicationCommandOptionSubCommand{Name: "list", Description: "List upcoming events"},
+				discord.ApplicationCommandOptionSubCommand{Name: "info", Description: "Show an event and its RSVPs",
+					Options: []discord.ApplicationCommandOption{seriesOpt("Event")}},
+				discord.ApplicationCommandOptionSubCommand{
+					Name: "edit", Description: "Edit an event series",
+					Options: []discord.ApplicationCommandOption{
+						seriesOpt("Event to edit"),
+						discord.ApplicationCommandOptionString{Name: "name", Description: "New name", MaxLength: app.Ptr(100)},
+						discord.ApplicationCommandOptionString{Name: "description", Description: "New description", MaxLength: app.Ptr(1000)},
+						discord.ApplicationCommandOptionString{Name: "duration", Description: "New duration, e.g. 1h30m"},
+						discord.ApplicationCommandOptionString{Name: "location", Description: "New location (external events)", MaxLength: app.Ptr(100)},
+						discord.ApplicationCommandOptionRole{Name: "ping_role", Description: "New reminder ping role"},
+						discord.ApplicationCommandOptionString{Name: "reminders", Description: "New reminders, e.g. '1d, 1h' or 'none'"},
+					},
+				},
+				discord.ApplicationCommandOptionSubCommand{
+					Name: "cancel", Description: "Cancel the next occurrence or the whole series",
+					Options: []discord.ApplicationCommandOption{
+						seriesOpt("Event to cancel"),
+						discord.ApplicationCommandOptionString{Name: "scope", Description: "What to cancel", Required: true, Choices: []discord.ApplicationCommandOptionChoiceString{
+							{Name: "Only the next occurrence", Value: "next"}, {Name: "The entire series", Value: "series"},
+						}},
+					},
+				},
+			},
+		},
+	}
+}
+
+func (m *Module) Register(r handler.Router) {
+	r.Route("/event", func(r handler.Router) {
+		r.SlashCommand("/create", m.create)
+		r.SlashCommand("/list", m.list)
+		r.SlashCommand("/info", m.info)
+		r.SlashCommand("/edit", m.edit)
+		r.SlashCommand("/cancel", m.cancel)
+		r.Autocomplete("/create", m.autocompleteTimezone)
+		for _, sub := range []string{"/info", "/edit", "/cancel"} {
+			r.Autocomplete(sub, m.autocompleteSeries)
+		}
+	})
+	r.Modal("/event-create/{nonce}", m.createSubmit)
+	r.ButtonComponent("/event-rsvp/{series}/{occ}/{status}", m.rsvp)
+}
+
+func (m *Module) Jobs() map[string]scheduler.HandlerFunc {
+	return map[string]scheduler.HandlerFunc{
+		jobStart:  m.runStart,
+		jobEnd:    m.runEnd,
+		jobRemind: m.runRemind,
+	}
+}
+
+// ---- create ----
+
+func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	dr := draft{tz: "UTC", reminders: []int{1440, 15}, announce: e.Channel().ID(), created: time.Now()}
+	if ch, ok := d.OptChannel("channel"); ok {
+		dr.channelID = ch.ID
+	}
+	dr.location = strings.TrimSpace(d.String("location"))
+	if dr.channelID == 0 && dr.location == "" {
+		return app.Errorf("Pick a voice/stage `channel`, or give a `location` for an external event.")
+	}
+	if tz, ok := d.OptString("timezone"); ok {
+		if _, err := time.LoadLocation(tz); err != nil {
+			return app.Errorf("Unknown timezone %q. Use an IANA name like `America/New_York`.", tz)
+		}
+		dr.tz = tz
+	}
+	dr.pingRole = d.Snowflake("ping_role")
+	if r, ok := d.OptString("reminders"); ok {
+		rem, err := ParseReminders(r, app.ParseDuration)
+		if err != nil {
+			return app.Errorf("Invalid reminders: %v", err)
+		}
+		dr.reminders = rem
+	}
+
+	nonce := e.ID().String()
+	m.draftsMu.Lock()
+	for k, v := range m.drafts {
+		if time.Since(v.created) > draftTTL {
+			delete(m.drafts, k)
+		}
+	}
+	m.drafts[nonce] = dr
+	m.draftsMu.Unlock()
+
+	example := time.Now().In(mustLoc(dr.tz)).Add(48*time.Hour).Format("2006-01-02") + " 19:00"
+	return e.Modal(discord.NewModalCreate("/event-create/"+nonce, "Create event").
+		AddLabel("Title", discord.NewShortTextInput("title").WithMaxLength(100).WithRequired(true)).
+		AddLabel("Start ("+dr.tz+", YYYY-MM-DD HH:MM)", discord.NewShortTextInput("start").WithPlaceholder(example).WithRequired(true)).
+		AddLabel("Duration", discord.NewShortTextInput("duration").WithValue("1h").WithRequired(true)).
+		AddLabel("Repeat", discord.NewShortTextInput("repeat").WithValue("none").
+			WithPlaceholder("none, daily, weekdays, weekly, biweekly, monthly, monthly-nth, yearly, or RRULE").WithRequired(false)).
+		AddLabel("Description", discord.NewParagraphTextInput("description").WithMaxLength(1000).WithRequired(false)))
+}
+
+func (m *Module) createSubmit(e *handler.ModalEvent) error {
+	m.draftsMu.Lock()
+	dr, ok := m.drafts[e.Vars["nonce"]]
+	delete(m.drafts, e.Vars["nonce"])
+	m.draftsMu.Unlock()
+	if !ok {
+		return app.Errorf("This form expired. Please run `/event create` again.")
+	}
+
+	loc := mustLoc(dr.tz)
+	start, err := ParseStart(e.Data.Text("start"), loc)
+	if err != nil {
+		return app.Errorf("%v", err)
+	}
+	if !start.After(time.Now().Add(time.Minute)) {
+		return app.Errorf("The start time must be in the future.")
+	}
+	dur, err := app.ParseDuration(e.Data.Text("duration"))
+	if err != nil {
+		return app.Errorf("Invalid duration: %v", err)
+	}
+	if dur > 7*24*time.Hour {
+		return app.Errorf("Events can last at most 7 days.")
+	}
+	rule, err := NormalizeRecurrence(e.Data.Text("repeat"), start)
+	if err != nil {
+		return app.Errorf("%v", err)
+	}
+	if rule != "" {
+		// Make sure the start itself is an occurrence (e.g. BYDAY=MO with a Tuesday start would skip it).
+		r, err := Rule(rule, start)
+		if err != nil {
+			return app.Errorf("Invalid recurrence: %v", err)
+		}
+		if first := r.After(start, true); !first.Equal(start) {
+			return app.Errorf("The start time doesn't match the repeat rule. The first matching time would be %s.", app.Timestamp(first, "F"))
+		}
+	}
+
+	if err := e.DeferCreateMessage(false); err != nil {
+		return err
+	}
+	s := &Series{
+		GuildID: *e.GuildID(), Name: strings.TrimSpace(e.Data.Text("title")), Description: strings.TrimSpace(e.Data.Text("description")),
+		ChannelID: dr.channelID, Location: dr.location, Duration: dur, RRule: rule, TZ: dr.tz,
+		DTStart: start, NextStart: start, AnnounceChannel: dr.announce, PingRole: dr.pingRole,
+		Reminders: dr.reminders, CreatorID: e.User().ID,
+	}
+	ev, err := m.createDiscordEvent(s)
+	if err != nil {
+		return err
+	}
+	s.DiscordEventID = ev.ID
+	if err := m.store.Create(e.Ctx, s); err != nil {
+		_ = m.app.Client.Rest.DeleteGuildScheduledEvent(s.GuildID, ev.ID)
+		return err
+	}
+	if err := m.scheduleOccurrence(e.Ctx, s); err != nil {
+		return err
+	}
+	_, err = e.UpdateInteractionResponse(discord.MessageUpdate{
+		Content:    app.Ptr("📅 Event created! " + eventURL(s)),
+		Embeds:     &[]discord.Embed{m.seriesEmbed(e.Ctx, s)},
+		Components: &[]discord.LayoutComponent{rsvpRow(s)},
+	})
+	return err
+}
+
+// createDiscordEvent creates the native scheduled event for s.NextStart.
+func (m *Module) createDiscordEvent(s *Series) (*discord.GuildScheduledEvent, error) {
+	end := s.NextEnd()
+	create := discord.GuildScheduledEventCreate{
+		Name:               s.Name,
+		Description:        s.Description,
+		PrivacyLevel:       discord.ScheduledEventPrivacyLevelGuildOnly,
+		ScheduledStartTime: s.NextStart,
+		ScheduledEndTime:   &end,
+	}
+	if s.ChannelID != 0 {
+		create.ChannelID = s.ChannelID
+		create.EntityType = discord.ScheduledEventEntityTypeVoice
+		if ch, ok := m.app.Client.Caches.Channel(s.ChannelID); ok && ch.Type() == discord.ChannelTypeGuildStageVoice {
+			create.EntityType = discord.ScheduledEventEntityTypeStageInstance
+		}
+	} else {
+		create.EntityType = discord.ScheduledEventEntityTypeExternal
+		create.EntityMetaData = &discord.EntityMetaData{Location: s.Location}
+	}
+	ev, err := m.app.Client.Rest.CreateGuildScheduledEvent(s.GuildID, create)
+	if err != nil {
+		if app.IsForbidden(err) {
+			return nil, app.Errorf("I need the **Manage Events** permission (and access to the channel) to create events.")
+		}
+		return nil, fmt.Errorf("create scheduled event: %w", err)
+	}
+	return ev, nil
+}
+
+func jobKey(seriesID int64, kind string) string { return fmt.Sprintf("event:%d:%s", seriesID, kind) }
+
+type occurrencePayload struct {
+	SeriesID   int64 `json:"series_id"`
+	Occurrence int64 `json:"occurrence"`
+	Minutes    int   `json:"minutes,omitempty"`
+}
+
+// scheduleOccurrence (re)schedules the start/end/reminder jobs for s.NextStart.
+func (m *Module) scheduleOccurrence(ctx context.Context, s *Series) error {
+	if err := m.app.Scheduler.CancelPrefix(ctx, fmt.Sprintf("event:%d:", s.ID)); err != nil {
+		return err
+	}
+	opts := func(kind string) scheduler.ScheduleOpts {
+		return scheduler.ScheduleOpts{GuildID: s.GuildID, Key: jobKey(s.ID, kind)}
+	}
+	p := occurrencePayload{SeriesID: s.ID, Occurrence: s.NextStart.Unix()}
+	if _, err := m.app.Scheduler.Schedule(ctx, jobStart, s.NextStart, p, opts("start")); err != nil {
+		return err
+	}
+	if _, err := m.app.Scheduler.Schedule(ctx, jobEnd, s.NextEnd(), p, opts("end")); err != nil {
+		return err
+	}
+	now := time.Now()
+	for _, mins := range s.Reminders {
+		at := s.NextStart.Add(-time.Duration(mins) * time.Minute)
+		if at.Before(now) {
+			continue
+		}
+		rp := p
+		rp.Minutes = mins
+		if _, err := m.app.Scheduler.Schedule(ctx, jobRemind, at, rp, opts("remind:"+strconv.Itoa(mins))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// loadForJob returns the series if it is still active and on the given occurrence.
+func (m *Module) loadForJob(ctx context.Context, job scheduler.Job) (*Series, occurrencePayload, bool, error) {
+	var p occurrencePayload
+	if err := job.Decode(&p); err != nil {
+		return nil, p, false, nil
+	}
+	s, err := m.store.Get(ctx, p.SeriesID)
+	if err != nil {
+		return nil, p, false, err
+	}
+	if s == nil || s.Status != StatusActive || s.NextStart.Unix() != p.Occurrence {
+		return nil, p, false, nil // stale job
+	}
+	return s, p, true, nil
+}
+
+func (m *Module) runStart(ctx context.Context, job scheduler.Job) error {
+	s, _, ok, err := m.loadForJob(ctx, job)
+	if !ok || err != nil {
+		return err
+	}
+	// Voice/stage events must be started explicitly; external events too. Best effort.
+	status := discord.ScheduledEventStatusActive
+	if _, err := m.app.Client.Rest.UpdateGuildScheduledEvent(s.GuildID, s.DiscordEventID,
+		discord.GuildScheduledEventUpdate{Status: &status}); err != nil && !app.IsNotFound(err) {
+		m.app.Logger.Warn("start scheduled event", slog.Any("err", err), slog.Int64("series", s.ID))
+	}
+	return nil
+}
+
+func (m *Module) runEnd(ctx context.Context, job scheduler.Job) error {
+	s, _, ok, err := m.loadForJob(ctx, job)
+	if !ok || err != nil {
+		return err
+	}
+	status := discord.ScheduledEventStatusCompleted
+	if _, err := m.app.Client.Rest.UpdateGuildScheduledEvent(s.GuildID, s.DiscordEventID,
+		discord.GuildScheduledEventUpdate{Status: &status}); err != nil && !app.IsNotFound(err) {
+		// Discord only allows completing active events; if it never started, delete it instead.
+		_ = m.app.Client.Rest.DeleteGuildScheduledEvent(s.GuildID, s.DiscordEventID)
+	}
+	return m.advance(ctx, s, maxTime(time.Now(), s.NextStart))
+}
+
+// advance moves the series to its first occurrence after `after`, creating the Discord event for it.
+func (m *Module) advance(ctx context.Context, s *Series, after time.Time) error {
+	next, ok, err := NextOccurrence(s.RRule, s.DTStartLocal(), after)
+	if err != nil {
+		m.app.Logger.Error("bad recurrence rule", slog.Any("err", err), slog.Int64("series", s.ID))
+		ok = false
+	}
+	if !ok {
+		s.Status = StatusEnded
+		s.DiscordEventID = 0
+		return m.store.Save(ctx, s)
+	}
+	s.NextStart = next
+	ev, err := m.createDiscordEvent(s)
+	if err != nil {
+		return err // retried by the scheduler
+	}
+	s.DiscordEventID = ev.ID
+	if err := m.store.Save(ctx, s); err != nil {
+		return err
+	}
+	return m.scheduleOccurrence(ctx, s)
+}
+
+func (m *Module) runRemind(ctx context.Context, job scheduler.Job) error {
+	s, p, ok, err := m.loadForJob(ctx, job)
+	if !ok || err != nil || s.AnnounceChannel == 0 {
+		return err
+	}
+	var mentions []string
+	if s.PingRole != 0 {
+		mentions = append(mentions, discord.RoleMention(s.PingRole))
+	}
+	rsvps, err := m.store.RSVPs(ctx, s.ID, s.NextStart)
+	if err != nil {
+		return err
+	}
+	for _, uid := range rsvps["going"] {
+		mentions = append(mentions, discord.UserMention(uid))
+	}
+	content := fmt.Sprintf("⏰ **%s** starts %s! %s", s.Name, app.Timestamp(s.NextStart, "R"), eventURL(s))
+	if len(mentions) > 0 {
+		content += "\n" + strings.Join(mentions, " ")
+	}
+	allowed := &discord.AllowedMentions{Users: rsvps["going"]}
+	if s.PingRole != 0 {
+		allowed.Roles = []snowflake.ID{s.PingRole}
+	}
+	_, err = m.app.Client.Rest.CreateMessage(s.AnnounceChannel, discord.MessageCreate{
+		Content:         content,
+		Embeds:          []discord.Embed{m.seriesEmbed(ctx, s)},
+		Components:      []discord.LayoutComponent{rsvpRow(s)},
+		AllowedMentions: allowed,
+	})
+	if app.IsForbidden(err) || app.IsNotFound(err) {
+		m.app.Logger.Warn("can't post event reminder", slog.Int64("series", s.ID), slog.Int("minutes", p.Minutes))
+		return nil
+	}
+	return err
+}
+
+// ---- list / info ----
+
+func (m *Module) list(_ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	series, err := m.store.Active(e.Ctx, *e.GuildID())
+	if err != nil {
+		return err
+	}
+	if len(series) == 0 {
+		return e.CreateMessage(app.Ephemeral("No upcoming events. Create one with `/event create`."))
+	}
+	var b strings.Builder
+	for _, s := range series {
+		fmt.Fprintf(&b, "**%s** · `#%d`\n%s · %s · %s\n\n", s.Name, s.ID, app.Timestamp(s.NextStart, "F"),
+			app.Timestamp(s.NextStart, "R"), DescribeRecurrence(s.RRule))
+	}
+	return e.CreateMessage(discord.MessageCreate{Embeds: []discord.Embed{{
+		Title: "Upcoming events", Description: b.String(), Color: app.ColorInfo,
+	}}})
+}
+
+func (m *Module) info(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	s, err := m.seriesFromOption(e, d)
+	if err != nil {
+		return err
+	}
+	return e.CreateMessage(discord.MessageCreate{
+		Content:    eventURL(s),
+		Embeds:     []discord.Embed{m.seriesEmbed(e.Ctx, s)},
+		Components: []discord.LayoutComponent{rsvpRow(s)},
+	})
+}
+
+func (m *Module) seriesFromOption(e *handler.CommandEvent, d discord.SlashCommandInteractionData) (*Series, error) {
+	s, err := m.store.GetInGuild(e.Ctx, *e.GuildID(), int64(d.Int("event")))
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.Status != StatusActive {
+		return nil, app.Errorf("Event not found (it may have ended or been cancelled).")
+	}
+	return s, nil
+}
+
+func (m *Module) seriesEmbed(ctx context.Context, s *Series) discord.Embed {
+	where := s.Location
+	if s.ChannelID != 0 {
+		where = discord.ChannelMention(s.ChannelID)
+	}
+	reminders := "none"
+	if len(s.Reminders) > 0 {
+		parts := make([]string, len(s.Reminders))
+		for i, mins := range s.Reminders {
+			parts[i] = app.FormatDuration(time.Duration(mins) * time.Minute)
+		}
+		reminders = strings.Join(parts, ", ") + " before"
+	}
+	fields := []discord.EmbedField{
+		{Name: "When", Value: fmt.Sprintf("%s (%s)\nLocal: %s %s", app.Timestamp(s.NextStart, "F"), app.Timestamp(s.NextStart, "R"),
+			s.NextStart.In(s.Loc()).Format("Mon Jan 2, 15:04"), s.TZ), Inline: app.Ptr(false)},
+		{Name: "Duration", Value: app.FormatDuration(s.Duration), Inline: app.Ptr(true)},
+		{Name: "Repeats", Value: DescribeRecurrence(s.RRule), Inline: app.Ptr(true)},
+		{Name: "Where", Value: where, Inline: app.Ptr(true)},
+		{Name: "Reminders", Value: reminders, Inline: app.Ptr(true)},
+	}
+	if rsvps, err := m.store.RSVPs(ctx, s.ID, s.NextStart); err == nil {
+		fields = append(fields, discord.EmbedField{
+			Name: "RSVPs", Value: fmt.Sprintf("✅ %s\n🤔 %s", mentionList(rsvps["going"]), mentionList(rsvps["maybe"])),
+		})
+	}
+	return discord.Embed{
+		Title: s.Name, Description: s.Description, Color: app.ColorInfo, Fields: fields,
+		Footer: &discord.EmbedFooter{Text: fmt.Sprintf("Event #%d", s.ID)},
+	}
+}
+
+func mentionList(ids []snowflake.ID) string {
+	if len(ids) == 0 {
+		return "*nobody yet*"
+	}
+	const limit = 20
+	parts := make([]string, 0, min(len(ids), limit))
+	for i, id := range ids {
+		if i == limit {
+			break
+		}
+		parts = append(parts, discord.UserMention(id))
+	}
+	s := strings.Join(parts, " ")
+	if len(ids) > limit {
+		s += fmt.Sprintf(" +%d more", len(ids)-limit)
+	}
+	return s
+}
+
+func eventURL(s *Series) string {
+	if s.DiscordEventID == 0 {
+		return ""
+	}
+	return fmt.Sprintf("https://discord.com/events/%d/%d", s.GuildID, s.DiscordEventID)
+}
+
+func rsvpRow(s *Series) discord.LayoutComponent {
+	base := fmt.Sprintf("/event-rsvp/%d/%d/", s.ID, s.NextStart.Unix())
+	return discord.NewActionRow(
+		discord.NewSuccessButton("Going", base+"going"),
+		discord.NewSecondaryButton("Maybe", base+"maybe"),
+		discord.NewDangerButton("Can't make it", base+"no"),
+	)
+}
+
+func (m *Module) rsvp(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
+	seriesID, _ := strconv.ParseInt(e.Vars["series"], 10, 64)
+	occ, _ := strconv.ParseInt(e.Vars["occ"], 10, 64)
+	status := e.Vars["status"]
+	s, err := m.store.Get(e.Ctx, seriesID)
+	if err != nil {
+		return err
+	}
+	if s == nil || s.Status != StatusActive || s.NextStart.Unix() != occ {
+		return app.Errorf("This occurrence has already happened or was cancelled.")
+	}
+	if err := m.store.SetRSVP(e.Ctx, s.ID, s.NextStart, e.User().ID, status); err != nil {
+		return err
+	}
+	label := map[string]string{"going": "✅ You're going", "maybe": "🤔 Marked as maybe", "no": "❌ Marked as not going"}[status]
+	// Refresh the embed's RSVP list on the message the button belongs to.
+	_, _ = e.Client().Rest.UpdateMessage(e.Channel().ID(), e.Message.ID, discord.MessageUpdate{
+		Embeds: &[]discord.Embed{m.seriesEmbed(e.Ctx, s)},
+	})
+	return e.CreateMessage(app.Ephemeral("%s to **%s** on %s.", label, s.Name, app.Timestamp(s.NextStart, "F")))
+}
+
+// ---- edit / cancel ----
+
+func (m *Module) edit(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	s, err := m.seriesFromOption(e, d)
+	if err != nil {
+		return err
+	}
+	update := discord.GuildScheduledEventUpdate{}
+	reschedule := false
+	if v, ok := d.OptString("name"); ok {
+		s.Name = strings.TrimSpace(v)
+		update.Name = s.Name
+	}
+	if v, ok := d.OptString("description"); ok {
+		s.Description = strings.TrimSpace(v)
+		update.Description = &s.Description
+	}
+	if v, ok := d.OptString("location"); ok {
+		if s.ChannelID != 0 {
+			return app.Errorf("Location only applies to external events.")
+		}
+		s.Location = strings.TrimSpace(v)
+		update.EntityMetaData = &discord.EntityMetaData{Location: s.Location}
+	}
+	if v, ok := d.OptString("duration"); ok {
+		dur, err := app.ParseDuration(v)
+		if err != nil {
+			return app.Errorf("Invalid duration: %v", err)
+		}
+		s.Duration = dur
+		end := s.NextEnd()
+		update.ScheduledEndTime = &end
+		reschedule = true
+	}
+	if r, ok := d.OptRole("ping_role"); ok {
+		s.PingRole = r.ID
+	}
+	if v, ok := d.OptString("reminders"); ok {
+		rem, err := ParseReminders(v, app.ParseDuration)
+		if err != nil {
+			return app.Errorf("Invalid reminders: %v", err)
+		}
+		s.Reminders = rem
+		reschedule = true
+	}
+	if _, err := m.app.Client.Rest.UpdateGuildScheduledEvent(s.GuildID, s.DiscordEventID, update); err != nil && !app.IsNotFound(err) {
+		return fmt.Errorf("update scheduled event: %w", err)
+	}
+	if err := m.store.Save(e.Ctx, s); err != nil {
+		return err
+	}
+	if reschedule {
+		if err := m.scheduleOccurrence(e.Ctx, s); err != nil {
+			return err
+		}
+	}
+	return e.CreateMessage(discord.MessageCreate{Content: "✅ Event updated.", Embeds: []discord.Embed{m.seriesEmbed(e.Ctx, s)}, Flags: discord.MessageFlagEphemeral})
+}
+
+func (m *Module) cancel(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	s, err := m.seriesFromOption(e, d)
+	if err != nil {
+		return err
+	}
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
+	if err := m.app.Client.Rest.DeleteGuildScheduledEvent(s.GuildID, s.DiscordEventID); err != nil && !app.IsNotFound(err) {
+		return fmt.Errorf("delete scheduled event: %w", err)
+	}
+	var msg string
+	if d.String("scope") == "series" || s.RRule == "" {
+		if err := m.app.Scheduler.CancelPrefix(e.Ctx, fmt.Sprintf("event:%d:", s.ID)); err != nil {
+			return err
+		}
+		s.Status, s.DiscordEventID = StatusCancelled, 0
+		if err := m.store.Save(e.Ctx, s); err != nil {
+			return err
+		}
+		msg = fmt.Sprintf("🗑️ Cancelled **%s**.", s.Name)
+	} else {
+		skipped := s.NextStart
+		if err := m.advance(e.Ctx, s, skipped); err != nil {
+			return err
+		}
+		if s.Status == StatusEnded {
+			msg = fmt.Sprintf("🗑️ Cancelled the occurrence on %s. That was the last one, so the series has ended.", app.Timestamp(skipped, "F"))
+		} else {
+			msg = fmt.Sprintf("🗑️ Skipped %s. Next occurrence: %s.", app.Timestamp(skipped, "F"), app.Timestamp(s.NextStart, "F"))
+		}
+	}
+	_, err = e.UpdateInteractionResponse(discord.MessageUpdate{Content: &msg})
+	return err
+}
+
+// ---- autocomplete ----
+
+func (m *Module) autocompleteSeries(e *handler.AutocompleteEvent) error {
+	series, err := m.store.Active(e.Ctx, *e.GuildID())
+	if err != nil {
+		return err
+	}
+	query := strings.ToLower(e.Data.String("event"))
+	var choices []discord.AutocompleteChoice
+	for _, s := range series {
+		if query != "" && !strings.Contains(strings.ToLower(s.Name), query) && strconv.FormatInt(s.ID, 10) != query {
+			continue
+		}
+		name := fmt.Sprintf("#%d %s · %s", s.ID, s.Name, s.NextStart.In(s.Loc()).Format("Jan 2 15:04"))
+		choices = append(choices, discord.AutocompleteChoiceInt{Name: truncate(name, 100), Value: int(s.ID)})
+		if len(choices) == 25 {
+			break
+		}
+	}
+	return e.AutocompleteResult(choices)
+}
+
+func (m *Module) autocompleteTimezone(e *handler.AutocompleteEvent) error {
+	if e.Data.Focused().Name != "timezone" {
+		return e.AutocompleteResult(nil)
+	}
+	query := strings.ToLower(strings.TrimSpace(e.Data.String("timezone")))
+	var choices []discord.AutocompleteChoice
+	if query != "" {
+		// Accept any valid IANA name typed exactly, even if not in the curated list.
+		if _, err := time.LoadLocation(e.Data.String("timezone")); err == nil {
+			choices = append(choices, discord.AutocompleteChoiceString{Name: e.Data.String("timezone"), Value: e.Data.String("timezone")})
+		}
+	}
+	for _, tz := range commonTimezones {
+		if len(choices) == 25 {
+			break
+		}
+		if query == "" || strings.Contains(strings.ToLower(tz), query) {
+			if len(choices) > 0 && choices[0].ChoiceName() == tz {
+				continue
+			}
+			choices = append(choices, discord.AutocompleteChoiceString{Name: tz, Value: tz})
+		}
+	}
+	return e.AutocompleteResult(choices)
+}
+
+var commonTimezones = []string{
+	"UTC", "Europe/London", "Europe/Dublin", "Europe/Lisbon", "Europe/Paris", "Europe/Berlin", "Europe/Amsterdam",
+	"Europe/Madrid", "Europe/Rome", "Europe/Stockholm", "Europe/Warsaw", "Europe/Athens", "Europe/Istanbul",
+	"Europe/Moscow", "Africa/Cairo", "Africa/Lagos", "Africa/Johannesburg", "Asia/Dubai", "Asia/Riyadh",
+	"Asia/Amman", "Asia/Jerusalem", "Asia/Tehran", "Asia/Karachi", "Asia/Kolkata", "Asia/Dhaka", "Asia/Bangkok",
+	"Asia/Jakarta", "Asia/Singapore", "Asia/Manila", "Asia/Shanghai", "Asia/Hong_Kong", "Asia/Seoul", "Asia/Tokyo",
+	"Australia/Perth", "Australia/Adelaide", "Australia/Sydney", "Pacific/Auckland", "America/St_Johns",
+	"America/Halifax", "America/New_York", "America/Toronto", "America/Chicago", "America/Mexico_City",
+	"America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Vancouver", "America/Anchorage",
+	"Pacific/Honolulu", "America/Sao_Paulo", "America/Argentina/Buenos_Aires", "America/Bogota", "America/Lima",
+}
+
+// ---- utils ----
+
+func mustLoc(tz string) *time.Location {
+	if loc, err := time.LoadLocation(tz); err == nil {
+		return loc
+	}
+	return time.UTC
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}

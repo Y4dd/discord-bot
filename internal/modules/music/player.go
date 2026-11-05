@@ -1,0 +1,445 @@
+package music
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"sync"
+	"time"
+
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/voice"
+	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/amjadw/discord-bot/internal/app"
+)
+
+type LoopMode int
+
+const (
+	LoopOff LoopMode = iota
+	LoopTrack
+	LoopQueue
+)
+
+func (l LoopMode) String() string {
+	return [...]string{"off", "track", "queue"}[l]
+}
+
+const (
+	idleTimeout  = 3 * time.Minute // nothing playing
+	aloneTimeout = 2 * time.Minute // nobody else in the channel
+	frameLength  = 20 * time.Millisecond
+	maxQueue     = 500
+)
+
+// Player is a guild's music session. It implements voice.OpusFrameProvider: the voice
+// connection pulls a frame every 20ms, and the player hands out frames from the current stream.
+type Player struct {
+	m         *Module
+	guildID   snowflake.ID
+	channelID snowflake.ID
+	conn      voice.Conn
+	ctx       context.Context
+	cancel    context.CancelFunc
+
+	mu          sync.Mutex
+	textChannel snowflake.ID
+	queue       []*Track
+	current     *Track
+	stream      *audioStream
+	loading     bool
+	gen         int // bumped whenever the playing stream is replaced, to discard stale async starts
+	paused      bool
+	loop        LoopMode
+	volume      int
+	frames      int64
+	offset      time.Duration
+	npMessage   snowflake.ID
+	idleTimer   *time.Timer
+	aloneTimer  *time.Timer
+	destroyed   bool
+}
+
+var _ voice.OpusFrameProvider = (*Player)(nil)
+
+func newPlayer(m *Module, guildID, channelID, textChannel snowflake.ID, conn voice.Conn) *Player {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Player{m: m, guildID: guildID, channelID: channelID, textChannel: textChannel, conn: conn,
+		ctx: ctx, cancel: cancel, volume: 100}
+}
+
+// ProvideOpusFrame is called by the audio sender every 20ms. It must never block for long.
+func (p *Player) ProvideOpusFrame() ([]byte, error) {
+	p.mu.Lock()
+	s, paused := p.stream, p.paused
+	p.mu.Unlock()
+	if s == nil || paused {
+		return nil, nil
+	}
+	select {
+	case frame, ok := <-s.frames:
+		if !ok {
+			p.onStreamEnd(s)
+			return nil, nil
+		}
+		p.mu.Lock()
+		if p.stream == s {
+			p.frames++
+		}
+		p.mu.Unlock()
+		return frame, nil
+	default:
+		return nil, nil // still buffering
+	}
+}
+
+func (p *Player) Close() {}
+
+func (p *Player) Channel() snowflake.ID {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.channelID
+}
+
+func (p *Player) setChannel(id snowflake.ID) {
+	p.mu.Lock()
+	p.channelID = id
+	p.mu.Unlock()
+}
+
+func (p *Player) onStreamEnd(s *audioStream) {
+	p.mu.Lock()
+	if p.stream != s {
+		p.mu.Unlock()
+		return
+	}
+	p.stream = nil
+	prev := p.current
+	p.mu.Unlock()
+	if s.err != nil && prev != nil {
+		p.m.app.Logger.Warn("stream ended with error", slog.Any("err", s.err), slog.String("track", prev.Title))
+		p.say("⚠️ Playback of **%s** failed: %v", prev.Title, s.err)
+	}
+	go p.advance(prev, s.err != nil)
+}
+
+// advance picks the next track according to the loop mode and starts it.
+func (p *Player) advance(prev *Track, skipped bool) {
+	p.mu.Lock()
+	if p.destroyed {
+		p.mu.Unlock()
+		return
+	}
+	var next *Track
+	switch {
+	case p.loop == LoopTrack && prev != nil && !skipped:
+		next = prev
+	default:
+		if p.loop == LoopQueue && prev != nil {
+			p.queue = append(p.queue, prev)
+		}
+		if len(p.queue) > 0 {
+			next, p.queue = p.queue[0], p.queue[1:]
+		}
+	}
+	p.current = next
+	p.paused = false
+	p.mu.Unlock()
+
+	if next == nil {
+		p.clearNowPlaying()
+		p.startIdleTimer()
+		return
+	}
+	p.play(next, 0)
+}
+
+// play starts streaming t from position seek, replacing whatever is playing.
+func (p *Player) play(t *Track, seek time.Duration) {
+	p.mu.Lock()
+	p.gen++
+	gen := p.gen
+	old := p.stream
+	p.stream = nil
+	p.loading = true
+	volume := p.volume
+	p.stopTimer(&p.idleTimer)
+	p.mu.Unlock()
+	if old != nil {
+		old.Close()
+	}
+
+	// Download/decoding failures surface asynchronously through onStreamEnd.
+	s, err := p.m.startStream(p.ctx, t.Playable, seek, volume)
+	if err != nil {
+		p.mu.Lock()
+		p.loading = false
+		stale := gen != p.gen || p.destroyed
+		p.mu.Unlock()
+		if !stale {
+			p.say("⚠️ Couldn't play **%s**: %v. Skipping.", t.Title, err)
+			go p.advance(t, true)
+		}
+		return
+	}
+
+	p.mu.Lock()
+	if gen != p.gen || p.destroyed {
+		p.mu.Unlock()
+		s.Close()
+		return
+	}
+	p.stream, p.frames, p.offset, p.loading = s, 0, seek, false
+	p.mu.Unlock()
+	if seek == 0 {
+		p.postNowPlaying(t)
+	}
+}
+
+// Enqueue adds tracks and starts playback if idle. Returns the 1-based queue position of the first track.
+func (p *Player) Enqueue(tracks []*Track, playNext bool) (int, error) {
+	p.mu.Lock()
+	if len(p.queue)+len(tracks) > maxQueue {
+		p.mu.Unlock()
+		return 0, app.Errorf("The queue is limited to %d tracks.", maxQueue)
+	}
+	pos := len(p.queue) + 1
+	if playNext {
+		p.queue = append(append([]*Track{}, tracks...), p.queue...)
+		pos = 1
+	} else {
+		p.queue = append(p.queue, tracks...)
+	}
+	idle := p.current == nil && !p.loading
+	p.mu.Unlock()
+	if idle {
+		go p.advance(nil, false)
+		return 0, nil
+	}
+	return pos, nil
+}
+
+func (p *Player) Skip() *Track {
+	p.mu.Lock()
+	prev := p.current
+	old := p.stream
+	p.stream = nil
+	p.gen++
+	p.mu.Unlock()
+	if old != nil {
+		old.Close()
+	}
+	go p.advance(prev, true)
+	return prev
+}
+
+func (p *Player) SetPaused(paused bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.current == nil || p.paused == paused {
+		return false
+	}
+	p.paused = paused
+	return true
+}
+
+func (p *Player) Seek(pos time.Duration) error {
+	p.mu.Lock()
+	t := p.current
+	p.mu.Unlock()
+	if t == nil {
+		return app.Errorf("Nothing is playing.")
+	}
+	if t.Duration > 0 && pos >= t.Duration {
+		return app.Errorf("That's past the end of the track (%s).", formatClock(t.Duration))
+	}
+	go p.play(t, pos)
+	return nil
+}
+
+func (p *Player) SetVolume(v int) {
+	p.mu.Lock()
+	p.volume = v
+	t := p.current
+	pos := p.positionLocked()
+	p.mu.Unlock()
+	if t != nil {
+		// Volume is applied by ffmpeg, so restart the stream at the current position.
+		go p.play(t, pos)
+	}
+}
+
+func (p *Player) SetLoop(l LoopMode) {
+	p.mu.Lock()
+	p.loop = l
+	p.mu.Unlock()
+}
+
+func (p *Player) CycleLoop() LoopMode {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.loop = (p.loop + 1) % 3
+	return p.loop
+}
+
+func (p *Player) Shuffle() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	rand.Shuffle(len(p.queue), func(i, j int) { p.queue[i], p.queue[j] = p.queue[j], p.queue[i] })
+	return len(p.queue)
+}
+
+// Remove removes the track at 1-based position i.
+func (p *Player) Remove(i int) (*Track, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if i < 1 || i > len(p.queue) {
+		return nil, app.Errorf("There's no track at position %d.", i)
+	}
+	t := p.queue[i-1]
+	p.queue = append(p.queue[:i-1], p.queue[i:]...)
+	return t, nil
+}
+
+type Snapshot struct {
+	Current  *Track
+	Queue    []*Track
+	Position time.Duration
+	Paused   bool
+	Loop     LoopMode
+	Volume   int
+	Loading  bool
+}
+
+func (p *Player) Snapshot() Snapshot {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return Snapshot{Current: p.current, Queue: append([]*Track(nil), p.queue...), Position: p.positionLocked(),
+		Paused: p.paused, Loop: p.loop, Volume: p.volume, Loading: p.loading}
+}
+
+func (p *Player) positionLocked() time.Duration {
+	return p.offset + time.Duration(p.frames)*frameLength
+}
+
+// ---- lifecycle ----
+
+func (p *Player) startIdleTimer() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stopTimer(&p.idleTimer)
+	p.idleTimer = time.AfterFunc(idleTimeout, func() {
+		p.mu.Lock()
+		idle := p.current == nil && !p.loading
+		p.mu.Unlock()
+		if idle {
+			p.say("👋 Left the voice channel after %s of inactivity.", app.FormatDuration(idleTimeout))
+			p.m.destroy(p.guildID)
+		}
+	})
+}
+
+// SetAlone starts or cancels the "everyone left" timer.
+func (p *Player) SetAlone(alone bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !alone {
+		p.stopTimer(&p.aloneTimer)
+		return
+	}
+	if p.aloneTimer != nil {
+		return
+	}
+	p.aloneTimer = time.AfterFunc(aloneTimeout, func() {
+		p.say("👋 Left because everyone else left the voice channel.")
+		p.m.destroy(p.guildID)
+	})
+}
+
+func (p *Player) stopTimer(t **time.Timer) {
+	if *t != nil {
+		(*t).Stop()
+		*t = nil
+	}
+}
+
+// shutdown stops playback and releases resources. Called by Module.destroy.
+func (p *Player) shutdown() {
+	p.mu.Lock()
+	if p.destroyed {
+		p.mu.Unlock()
+		return
+	}
+	p.destroyed = true
+	p.gen++
+	old := p.stream
+	p.stream, p.current, p.queue = nil, nil, nil
+	p.stopTimer(&p.idleTimer)
+	p.stopTimer(&p.aloneTimer)
+	p.mu.Unlock()
+	p.cancel()
+	if old != nil {
+		old.Close()
+	}
+	p.clearNowPlaying()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	p.conn.Close(ctx)
+}
+
+// ---- messages ----
+
+func (p *Player) say(format string, args ...any) {
+	p.mu.Lock()
+	ch := p.textChannel
+	p.mu.Unlock()
+	if ch == 0 {
+		return
+	}
+	_, _ = p.m.app.Client.Rest.CreateMessage(ch, discord.MessageCreate{
+		Content: fmt.Sprintf(format, args...), AllowedMentions: &discord.AllowedMentions{},
+	})
+}
+
+func (p *Player) postNowPlaying(t *Track) {
+	p.clearNowPlaying()
+	p.mu.Lock()
+	ch := p.textChannel
+	p.mu.Unlock()
+	if ch == 0 {
+		return
+	}
+	msg, err := p.m.app.Client.Rest.CreateMessage(ch, discord.MessageCreate{
+		Embeds:          []discord.Embed{nowPlayingEmbed(p.Snapshot())},
+		Components:      []discord.LayoutComponent{controlsRow()},
+		AllowedMentions: &discord.AllowedMentions{},
+	})
+	if err != nil {
+		return
+	}
+	p.mu.Lock()
+	p.npMessage = msg.ID
+	p.mu.Unlock()
+}
+
+func (p *Player) clearNowPlaying() {
+	p.mu.Lock()
+	id, ch := p.npMessage, p.textChannel
+	p.npMessage = 0
+	p.mu.Unlock()
+	if id != 0 {
+		_ = p.m.app.Client.Rest.DeleteMessage(ch, id)
+	}
+}
+
+func controlsRow() discord.LayoutComponent {
+	return discord.NewActionRow(
+		discord.NewSecondaryButton("⏯ Pause/Resume", "/music/pause"),
+		discord.NewPrimaryButton("⏭ Skip", "/music/skip"),
+		discord.NewSecondaryButton("🔁 Loop", "/music/loop"),
+		discord.NewSecondaryButton("🔀 Shuffle", "/music/shuffle"),
+		discord.NewDangerButton("⏹ Stop", "/music/stop"),
+	)
+}

@@ -1,0 +1,108 @@
+# discord-bot
+
+A multi-server Discord bot in Go ([disgo](https://github.com/disgoorg/disgo)) with moderation, music,
+recurring events, onboarding, self-roles, leveling, starboard, giveaways, polls, reminders, tags,
+tickets and birthdays. State lives in a single SQLite file.
+
+## Features
+
+| Area | Commands |
+|---|---|
+| Moderation | `/warn` `/warnings` `/unwarn` `/clearwarnings` `/case` `/reason` `/kick` `/ban` (optionally temporary) `/unban` `/timeout` `/untimeout` `/purge` `/slowmode` `/lock` `/unlock`. Every action gets a numbered case and is posted to the mod log. Warnings can escalate automatically to a timeout or ban. |
+| Music | `/play` (YouTube, SoundCloud, Spotify links, or search) `/skip` `/pause` `/resume` `/stop` `/queue` `/nowplaying` `/seek` `/loop` `/shuffle` `/remove` `/volume`, plus buttons on the now-playing message. The bot leaves when idle or alone. You can restrict playback controls to a DJ role. |
+| Events | `/event create` (form) `/event list` `/event info` `/event edit` `/event cancel`. Creates native Discord scheduled events and supports any RRULE recurrence (presets: daily, weekdays, weekly, biweekly, monthly, monthly-nth, yearly) in any timezone. Includes reminders and RSVP buttons. |
+| Onboarding | Welcome/goodbye messages with `{user}` `{username}` `{server}` `{count}` placeholders, auto-roles, and a verification button (`/verify-panel`). `/welcome-test` previews the welcome message. |
+| Self-roles | `/rolepanel create\|add\|remove\|delete`: button or dropdown panels, optionally exclusive (one role per panel) |
+| Engagement | `/rank` `/leaderboard` `/xp` (XP per message with cooldown, level-up reward roles), starboard, `/giveaway start\|end\|reroll`, `/poll` (native polls) |
+| Utility | `/remind me\|list\|cancel`, `/tag get\|create\|edit\|delete\|list`, `/ticket panel\|close\|add` (private threads + transcripts), `/birthday set\|remove\|upcoming` |
+| Config | `/config view\|modlog\|warn-escalation\|welcome\|autorole\|verify\|starboard\|leveling\|level-reward\|tickets\|birthdays\|dj` |
+
+## Discord setup
+
+1. Create an application at <https://discord.com/developers/applications> and add a bot.
+2. Under **Bot → Privileged Gateway Intents**, enable **Server Members Intent** (welcome messages, auto-roles)
+   and **Message Content Intent** (starboard text, ticket transcripts). The bot won't connect without them.
+3. Invite it with the `bot` and `applications.commands` scopes. Recommended permissions: Manage Roles, Manage Channels,
+   Kick Members, Ban Members, Moderate Members, Manage Messages, Manage Threads, Create Private Threads,
+   Send Messages (and in Threads), Embed Links, Attach Files, Read Message History, Add Reactions, Manage Events,
+   Connect, Speak.
+4. Move the bot's role **above** any roles it should assign (auto-roles, self-roles, level rewards, verify role).
+
+Spotify (optional): create an app at <https://developer.spotify.com/dashboard> and set `SPOTIFY_CLIENT_ID` /
+`SPOTIFY_CLIENT_SECRET`. Spotify audio can't be streamed, so the bot plays the matching song from YouTube instead.
+
+## Running with Docker (recommended)
+
+```sh
+cp .env.example .env   # fill in DISCORD_TOKEN (and optionally DEV_GUILD_ID, Spotify)
+docker compose up -d --build
+```
+
+The image bundles ffmpeg, yt-dlp, Deno (which yt-dlp needs for YouTube) and libdave. The database is stored
+in the `bot-data` volume. YouTube changes often, so rebuild the image now and then to get a fresh yt-dlp.
+
+## Running locally
+
+Requirements: Go 1.26, `ffmpeg` (with libopus), [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and
+[Deno](https://deno.com) on `PATH`, plus **libdave**. Discord requires DAVE end-to-end encryption for voice,
+and libdave is linked via cgo:
+
+```sh
+sh "$(go list -m -f '{{.Dir}}' github.com/disgoorg/godave)/scripts/libdave_install.sh" v1.1.0
+export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$PKG_CONFIG_PATH"
+
+export DISCORD_TOKEN=... DEV_GUILD_ID=...   # or use an .env loader
+go run ./cmd/bot
+```
+
+The prebuilt libdave needs glibc ≥ 2.38. Without libdave you can still build everything else with
+`go build -tags nodave ./cmd/bot`, but voice connections won't work.
+
+Set `DEV_GUILD_ID` while developing: commands then register to that server instantly. If it's unset,
+commands register globally, which can take a while to show up.
+
+### Configuration
+
+| Variable | Default | |
+|---|---|---|
+| `DISCORD_TOKEN` | required | Bot token |
+| `DEV_GUILD_ID` | | Register commands to one guild only |
+| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | | Enable Spotify links |
+| `DB_PATH` | `bot.db` | SQLite file |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `YTDLP_PATH` / `FFMPEG_PATH` | `yt-dlp` / `ffmpeg` | Binary locations |
+
+## Development
+
+```sh
+go test -tags nodave ./...                                      # unit tests (no network)
+go test -tags "nodave integration" ./internal/modules/music/    # real YouTube/SoundCloud streaming
+```
+
+### Layout
+
+```
+cmd/bot/              entrypoint: config → db → scheduler → client → modules
+internal/app/         shared deps (App), Module interface, reply/duration/role helpers
+internal/config/      environment config
+internal/db/          SQLite + embedded goose migrations
+internal/scheduler/   persistent job queue (temp bans, reminders, event occurrences, giveaways, birthdays)
+internal/guildcfg/    per-guild settings (JSON document, cached)
+internal/dave/        DAVE implementation selection (build tag `nodave`)
+internal/modules/     one package per feature
+```
+
+To add a feature, create a package under `internal/modules/` that implements `app.Module`
+(`Commands` + `Register`). It can also implement `ListenerModule` (gateway events), `JobModule`
+(scheduled jobs) or `StarterModule`. Then add it to `internal/modules/modules.go`.
+`TestCommandDefinitions` checks every command against Discord's limits.
+
+### How a few things work
+
+- **Scheduler:** anything that must happen later is a row in `jobs`, so it survives restarts. Failed jobs
+  retry with backoff. Keys deduplicate jobs, and a job can reschedule itself under its own key.
+- **Recurring events:** the bot stores the RRULE and timezone, creates one native scheduled event per
+  occurrence, and when an occurrence ends creates the next one (skipping occurrences missed while offline).
+  Wall-clock times stay stable across DST changes.
+- **Music:** `yt-dlp -o - | ffmpeg` encodes 20ms Opus frames in Ogg. A small Ogg demuxer feeds them to the
+  voice connection. Seeking and volume changes restart the pipeline at the current position.
