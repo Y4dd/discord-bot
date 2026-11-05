@@ -1,4 +1,4 @@
-module github.com/amjadw/discord-bot
+module github.com/Y4dd/discord-bot
 
 go 1.26.0
 

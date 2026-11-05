@@ -5,7 +5,7 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/amjadw/discord-bot/internal/app"
+	"github.com/Y4dd/discord-bot/internal/app"
 )
 
 // checkHierarchy verifies both the moderator and the bot outrank the target.

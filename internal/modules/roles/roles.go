@@ -14,7 +14,7 @@ import (
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/amjadw/discord-bot/internal/app"
+	"github.com/Y4dd/discord-bot/internal/app"
 )
 
 const maxOptions = 25 // 5 rows × 5 buttons, or one select menu

@@ -7,7 +7,7 @@ import (
 
 	"github.com/teambition/rrule-go"
 
-	"github.com/amjadw/discord-bot/internal/app"
+	"github.com/Y4dd/discord-bot/internal/app"
 )
 
 // Recurrence presets offered in the UI, mapped to RRULE bodies.

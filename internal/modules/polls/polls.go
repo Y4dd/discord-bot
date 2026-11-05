@@ -7,7 +7,7 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/handler"
 
-	"github.com/amjadw/discord-bot/internal/app"
+	"github.com/Y4dd/discord-bot/internal/app"
 )
 
 type Module struct{}

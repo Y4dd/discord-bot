@@ -9,9 +9,9 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/handler"
 
-	"github.com/amjadw/discord-bot/internal/config"
-	"github.com/amjadw/discord-bot/internal/guildcfg"
-	"github.com/amjadw/discord-bot/internal/scheduler"
+	"github.com/Y4dd/discord-bot/internal/config"
+	"github.com/Y4dd/discord-bot/internal/guildcfg"
+	"github.com/Y4dd/discord-bot/internal/scheduler"
 )
 
 // App is the dependency container handed to every module.

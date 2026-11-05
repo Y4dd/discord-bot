@@ -20,13 +20,13 @@ import (
 	"github.com/disgoorg/disgo/handler/middleware"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/amjadw/discord-bot/internal/app"
-	"github.com/amjadw/discord-bot/internal/config"
-	"github.com/amjadw/discord-bot/internal/dave"
-	"github.com/amjadw/discord-bot/internal/db"
-	"github.com/amjadw/discord-bot/internal/guildcfg"
-	"github.com/amjadw/discord-bot/internal/modules"
-	"github.com/amjadw/discord-bot/internal/scheduler"
+	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/discord-bot/internal/config"
+	"github.com/Y4dd/discord-bot/internal/dave"
+	"github.com/Y4dd/discord-bot/internal/db"
+	"github.com/Y4dd/discord-bot/internal/guildcfg"
+	"github.com/Y4dd/discord-bot/internal/modules"
+	"github.com/Y4dd/discord-bot/internal/scheduler"
 )
 
 func main() {

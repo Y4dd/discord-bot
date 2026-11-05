@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/amjadw/discord-bot/internal/db"
+	"github.com/Y4dd/discord-bot/internal/db"
 )
 
 func TestCaseStore(t *testing.T) {

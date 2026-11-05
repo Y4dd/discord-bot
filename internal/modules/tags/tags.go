@@ -14,7 +14,7 @@ import (
 	"github.com/disgoorg/disgo/handler"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/amjadw/discord-bot/internal/app"
+	"github.com/Y4dd/discord-bot/internal/app"
 )
 
 var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
