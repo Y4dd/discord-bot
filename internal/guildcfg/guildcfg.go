@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/disgoorg/snowflake/v2"
 )
@@ -14,6 +15,9 @@ import (
 // Settings is the per-guild configuration. Zero values mean "not configured".
 // Add new fields freely: they are stored as JSON, so no migration is needed.
 type Settings struct {
+	// Timezone is the server's default IANA timezone (events, reminders, birthdays). Empty = UTC.
+	Timezone string `json:"timezone,omitempty"`
+
 	// Moderation
 	ModLogChannel snowflake.ID `json:"mod_log_channel,omitempty"`
 	// Warn escalation: at WarnTimeoutAt active warnings, time out for WarnTimeoutMinutes; at WarnBanAt, ban. 0 disables.
@@ -44,6 +48,8 @@ type Settings struct {
 
 	// Music
 	DJRole snowflake.ID `json:"dj_role,omitempty"`
+	// MusicOpen lets everyone use music. By default (false) music needs the DJ role or Manage Server.
+	MusicOpen bool `json:"music_open,omitempty"`
 }
 
 const (
@@ -52,6 +58,25 @@ const (
 	DefaultWelcomeMessage     = "Welcome to **{server}**, {user}! You are member #{count}."
 	DefaultGoodbyeMessage     = "**{username}** has left the server."
 )
+
+// Loc returns the server's default timezone (UTC if unset or invalid).
+func (s Settings) Loc() *time.Location {
+	if s.Timezone == "" {
+		return time.UTC
+	}
+	if loc, err := time.LoadLocation(s.Timezone); err == nil {
+		return loc
+	}
+	return time.UTC
+}
+
+// TZName returns the server's timezone name, defaulting to "UTC".
+func (s Settings) TZName() string {
+	if s.Loc() == time.UTC {
+		return "UTC"
+	}
+	return s.Timezone
+}
 
 func (s Settings) StarEmoji() string {
 	if s.StarboardEmoji == "" {

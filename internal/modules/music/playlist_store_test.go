@@ -1,0 +1,112 @@
+package music
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Y4dd/discord-bot/internal/db"
+)
+
+func TestPlaylistStore(t *testing.T) {
+	ctx := context.Background()
+	conn, err := db.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	s := &PlaylistStore{db: conn}
+	const user, other, guild = 100, 200, 900
+
+	mine, err := s.Create(ctx, ScopeUser, user, "Chill", user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Create(ctx, ScopeUser, user, "chill", user); err == nil {
+		t.Fatal("duplicate names (case-insensitive) should be rejected")
+	}
+	if _, err := s.Create(ctx, ScopeUser, other, "Chill", other); err != nil {
+		t.Fatalf("other users may reuse a name: %v", err)
+	}
+	server, err := s.Create(ctx, ScopeGuild, guild, "Chill", user)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// ByName prefers the personal playlist, and never returns another user's.
+	if p, _ := s.ByName(ctx, user, guild, "CHILL"); p == nil || p.ID != mine.ID {
+		t.Fatalf("ByName = %+v, want personal", p)
+	}
+	if p, _ := s.ByName(ctx, 300, guild, "chill"); p == nil || p.ID != server.ID {
+		t.Fatalf("ByName for a user without one = %+v, want server playlist", p)
+	}
+	if list, _ := s.Visible(ctx, user, guild); len(list) != 2 || list[0].Scope != ScopeUser {
+		t.Fatalf("Visible = %+v", list)
+	}
+
+	tracks := []Track{
+		{Title: "A", Playable: "a", Duration: time.Minute, Source: SourceYouTube},
+		{Title: "B", Playable: "b", Source: SourceSoundCloud},
+		{Title: "C", Playable: "c", Source: SourceSpotify},
+	}
+	if n, err := s.Append(ctx, mine.ID, tracks, user); err != nil || n != 3 {
+		t.Fatalf("Append = %d, %v", n, err)
+	}
+	if title, err := s.RemoveAt(ctx, mine.ID, 2); err != nil || title != "B" {
+		t.Fatalf("RemoveAt = %q, %v", title, err)
+	}
+	got, _ := s.Tracks(ctx, mine.ID)
+	if len(got) != 2 || got[0].Title != "A" || got[1].Title != "C" || got[0].Duration != time.Minute {
+		t.Fatalf("Tracks after remove = %+v", got)
+	}
+	// Positions stay contiguous: appending goes after C.
+	_, _ = s.Append(ctx, mine.ID, []Track{{Title: "D", Playable: "d", Source: SourceYouTube}}, user)
+	if _, err := s.RemoveAt(ctx, mine.ID, 3); err != nil {
+		t.Fatalf("position 3 should be D: %v", err)
+	}
+	if _, err := s.RemoveAt(ctx, mine.ID, 9); err == nil {
+		t.Fatal("removing a missing position should fail")
+	}
+	if ok, _ := s.Contains(ctx, mine.ID, "c"); !ok {
+		t.Fatal("Contains(c) = false")
+	}
+
+	if err := s.Rename(ctx, server, "Party"); err != nil || server.Name != "Party" {
+		t.Fatalf("Rename = %v", err)
+	}
+	liked, err := s.Liked(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := s.Liked(ctx, user); again.ID != liked.ID {
+		t.Fatal("Liked should reuse the same playlist")
+	}
+	if err := s.Delete(ctx, mine.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Tracks(ctx, mine.ID); len(got) != 0 {
+		t.Fatal("tracks should be deleted with the playlist")
+	}
+}
+
+func TestPlaylistSizeLimit(t *testing.T) {
+	ctx := context.Background()
+	conn, err := db.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	s := &PlaylistStore{db: conn}
+	p, _ := s.Create(ctx, ScopeUser, 1, "Big", 1)
+	many := make([]Track, maxPlaylistLen+10)
+	for i := range many {
+		many[i] = Track{Title: "t", Playable: "p", Source: SourceYouTube}
+	}
+	if n, err := s.Append(ctx, p.ID, many, 1); err != nil || n != maxPlaylistLen {
+		t.Fatalf("Append = %d, %v; want %d", n, err, maxPlaylistLen)
+	}
+	if _, err := s.Append(ctx, p.ID, many[:1], 1); err == nil {
+		t.Fatal("full playlist should reject more tracks")
+	}
+}

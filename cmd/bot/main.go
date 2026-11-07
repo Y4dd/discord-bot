@@ -27,6 +27,7 @@ import (
 	"github.com/Y4dd/discord-bot/internal/guildcfg"
 	"github.com/Y4dd/discord-bot/internal/modules"
 	"github.com/Y4dd/discord-bot/internal/scheduler"
+	"github.com/Y4dd/discord-bot/internal/usercfg"
 )
 
 func main() {
@@ -57,6 +58,7 @@ func run() error {
 		DB:        conn,
 		Scheduler: scheduler.New(conn, logger),
 		Settings:  guildcfg.NewStore(conn),
+		Users:     usercfg.NewStore(conn),
 		Config:    cfg,
 		Logger:    logger,
 	}

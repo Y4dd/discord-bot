@@ -95,13 +95,32 @@ func TestParseStart(t *testing.T) {
 func TestDescribeRecurrence(t *testing.T) {
 	cases := map[string]string{
 		"":                        "One-off",
-		"FREQ=WEEKLY;INTERVAL=2":  "Biweekly",
+		"FREQ=WEEKLY;INTERVAL=2":  "Every 2 weeks",
 		"FREQ=MONTHLY;BYDAY=-1FR": "Monthly on the last Friday",
 		"FREQ=WEEKLY;BYDAY=MO,WE": "`FREQ=WEEKLY;BYDAY=MO,WE`",
 	}
 	for in, want := range cases {
 		if got := DescribeRecurrence(in); got != want {
 			t.Errorf("DescribeRecurrence(%q) = %q; want %q", in, got, want)
+		}
+	}
+}
+
+func TestRepeatOptionsAreValidPresets(t *testing.T) {
+	start := time.Date(2026, 11, 10, 19, 0, 0, 0, time.UTC)
+	if len(repeatOptions) > 25 {
+		t.Fatalf("select menus allow at most 25 options, have %d", len(repeatOptions))
+	}
+	for _, o := range repeatOptions {
+		rule, err := NormalizeRecurrence(o.value, start)
+		if err != nil {
+			t.Errorf("option %q: %v", o.value, err)
+		}
+		if (o.value == "none") != (rule == "") {
+			t.Errorf("option %q normalized to %q", o.value, rule)
+		}
+		if len(o.label) > 100 || len(o.desc) > 100 {
+			t.Errorf("option %q label/description too long", o.value)
 		}
 	}
 }

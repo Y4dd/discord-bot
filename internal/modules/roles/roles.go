@@ -337,7 +337,7 @@ func (m *Module) toggle(_ discord.ButtonInteractionData, e *handler.ComponentEve
 	reason := rest.WithReason(fmt.Sprintf("Role panel #%d", p.ID))
 	if slices.Contains(e.Member().RoleIDs, roleID) {
 		if err := e.Client().Rest.RemoveMemberRole(guildID, userID, roleID, reason); err != nil {
-			return err
+			return roleError(err)
 		}
 		return e.CreateMessage(app.Ephemeral("Removed %s.", discord.RoleMention(roleID)))
 	}
@@ -349,7 +349,7 @@ func (m *Module) toggle(_ discord.ButtonInteractionData, e *handler.ComponentEve
 		}
 	}
 	if err := e.Client().Rest.AddMemberRole(guildID, userID, roleID, reason); err != nil {
-		return err
+		return roleError(err)
 	}
 	return e.CreateMessage(app.Ephemeral("Gave you %s.", discord.RoleMention(roleID)))
 }
@@ -380,13 +380,15 @@ func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.Com
 			if app.CheckAssignable(e.Client(), guildID, o.RoleID) != nil {
 				continue
 			}
-			if err := e.Client().Rest.AddMemberRole(guildID, userID, o.RoleID, reason); err == nil {
-				added = append(added, discord.RoleMention(o.RoleID))
+			if err := e.Client().Rest.AddMemberRole(guildID, userID, o.RoleID, reason); err != nil {
+				return roleError(err)
 			}
+			added = append(added, discord.RoleMention(o.RoleID))
 		case !chosen[o.RoleID] && has:
-			if err := e.Client().Rest.RemoveMemberRole(guildID, userID, o.RoleID, reason); err == nil {
-				removed = append(removed, discord.RoleMention(o.RoleID))
+			if err := e.Client().Rest.RemoveMemberRole(guildID, userID, o.RoleID, reason); err != nil {
+				return roleError(err)
 			}
+			removed = append(removed, discord.RoleMention(o.RoleID))
 		}
 	}
 	msg := "No changes."
@@ -401,4 +403,12 @@ func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.Com
 		msg = strings.Join(parts, ". ") + "."
 	}
 	return e.CreateMessage(app.Ephemeral("%s", msg))
+}
+
+// roleError turns a missing-permission failure into a message members can act on.
+func roleError(err error) error {
+	if app.IsForbidden(err) {
+		return app.Errorf("I don't have permission to change your roles right now. Please let a moderator know (I need **Manage Roles**).")
+	}
+	return err
 }

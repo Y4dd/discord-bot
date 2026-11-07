@@ -192,7 +192,7 @@ func (m *Module) rank(d discord.SlashCommandInteractionData, e *handler.CommandE
 		Author:      &discord.EmbedAuthor{Name: user.EffectiveName(), IconURL: user.EffectiveAvatarURL()},
 		Description: fmt.Sprintf("**Level %d** · Rank %s\n`%s` %d / %d XP\nTotal: %d XP · %d messages", level, rankText, bar, into, needed, en.XP, en.Messages),
 		Color:       app.ColorInfo,
-	}}})
+	}}, Flags: discord.MessageFlagEphemeral})
 }
 
 func (m *Module) leaderboard(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -227,6 +227,7 @@ func (m *Module) leaderboard(d discord.SlashCommandInteractionData, e *handler.C
 	return e.CreateMessage(discord.MessageCreate{
 		Embeds:          []discord.Embed{{Title: "Leaderboard", Description: b.String(), Color: app.ColorInfo, Footer: &discord.EmbedFooter{Text: fmt.Sprintf("Page %d", page)}}},
 		AllowedMentions: &discord.AllowedMentions{},
+		Flags:           discord.MessageFlagEphemeral,
 	})
 }
 

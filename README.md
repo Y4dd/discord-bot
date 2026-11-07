@@ -1,7 +1,7 @@
 # discord-bot
 
 A multi-server Discord bot in Go ([disgo](https://github.com/disgoorg/disgo)) with moderation, music,
-recurring events, onboarding, self-roles, leveling, starboard, giveaways, polls, reminders, tags,
+recurring events, onboarding, self-roles, leveling, starboard, giveaways, polls, reminders,
 tickets and birthdays. State lives in a single SQLite file.
 
 ## Features
@@ -9,13 +9,15 @@ tickets and birthdays. State lives in a single SQLite file.
 | Area | Commands |
 |---|---|
 | Moderation | `/warn` `/warnings` `/unwarn` `/clearwarnings` `/case` `/reason` `/kick` `/ban` (optionally temporary) `/unban` `/timeout` `/untimeout` `/purge` `/slowmode` `/lock` `/unlock`. Every action gets a numbered case and is posted to the mod log. Warnings can escalate automatically to a timeout or ban. |
-| Music | `/play` (YouTube, SoundCloud, Spotify links, or search) `/skip` `/pause` `/resume` `/stop` `/queue` `/nowplaying` `/seek` `/loop` `/shuffle` `/remove` `/volume`, plus buttons on the now-playing message. The bot leaves when idle or alone. You can restrict playback controls to a DJ role. |
-| Events | `/event create` (form) `/event list` `/event info` `/event edit` `/event cancel`. Creates native Discord scheduled events and supports any RRULE recurrence (presets: daily, weekdays, weekly, biweekly, monthly, monthly-nth, yearly) in any timezone. Includes reminders and RSVP buttons. |
+| Music | `/play` (YouTube, SoundCloud, Spotify links, or search) `/skip` `/pause` `/resume` `/stop` `/queue` `/nowplaying` `/seek` `/loop` `/shuffle` `/remove` `/volume`, plus buttons on the now-playing message. The bot leaves when idle or alone. By default only the DJ role (set with `/config dj`) and admins can use music; `/config dj-mode mode:Everyone` opens it to all. Controls give feedback on the now-playing message instead of posting chat lines. |
+| Playlists | `/playlist create\|list\|show\|play\|add\|add-current\|save-queue\|remove\|rename\|delete`: personal playlists (follow you across servers) and server playlists (curated by DJs/admins). `add` imports whole YouTube/SoundCloud/Spotify playlists. The ❤️ Like button saves to your "Liked songs". |
+| Events | `/event create` (form) `/event list` `/event info` `/event edit` `/event cancel`. Creates native Discord scheduled events. Pick a repeat from a dropdown (daily, weekdays, weekly, every 2 weeks, monthly by date or weekday, yearly), or pass any RRULE via `custom_repeat`. Start times are typed in the creator's timezone (`/timezone set`, else the server's) and shown to everyone in their own. Includes reminders and RSVP buttons. |
 | Onboarding | Welcome/goodbye messages with `{user}` `{username}` `{server}` `{count}` placeholders, auto-roles, and a verification button (`/verify-panel`). `/welcome-test` previews the welcome message. |
 | Self-roles | `/rolepanel create\|add\|remove\|delete`: button or dropdown panels, optionally exclusive (one role per panel) |
 | Engagement | `/rank` `/leaderboard` `/xp` (XP per message with cooldown, level-up reward roles), starboard, `/giveaway start\|end\|reroll`, `/poll` (native polls) |
-| Utility | `/remind me\|list\|cancel`, `/tag get\|create\|edit\|delete\|list`, `/ticket panel\|close\|add` (private threads + transcripts), `/birthday set\|remove\|upcoming` |
-| Config | `/config view\|modlog\|warn-escalation\|welcome\|autorole\|verify\|starboard\|leveling\|level-reward\|tickets\|birthdays\|dj` |
+| Utility | `/remind me\|list\|cancel`, `/ticket panel\|close\|add` (private threads + transcripts), `/birthday set\|remove\|upcoming` (announced at 09:00 server time) |
+| Personal | `/timezone set\|show\|clear`: your timezone for typing dates in events and reminders |
+| Config | `/config view\|timezone\|modlog\|warn-escalation\|welcome\|autorole\|verify\|starboard\|leveling\|level-reward\|tickets\|birthdays\|dj\|dj-mode` |
 
 ## Discord setup
 
@@ -73,6 +75,8 @@ commands register globally, which can take a while to show up.
 | `YTDLP_PATH` / `FFMPEG_PATH` | `yt-dlp` / `ffmpeg` | Binary locations |
 
 ## Development
+
+See [docs/TESTING.md](docs/TESTING.md) for the manual test plan against a real server.
 
 ```sh
 go test -tags nodave ./...                                      # unit tests (no network)

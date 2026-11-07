@@ -90,6 +90,11 @@ func DescribeRecurrence(body string) string {
 	}
 	for name, p := range presets {
 		if p == body {
+			for _, o := range repeatOptions {
+				if o.value == name {
+					return o.label
+				}
+			}
 			return strings.ToUpper(name[:1]) + name[1:]
 		}
 	}

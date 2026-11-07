@@ -15,7 +15,6 @@ import (
 	"github.com/Y4dd/discord-bot/internal/modules/reminders"
 	"github.com/Y4dd/discord-bot/internal/modules/roles"
 	"github.com/Y4dd/discord-bot/internal/modules/starboard"
-	"github.com/Y4dd/discord-bot/internal/modules/tags"
 	"github.com/Y4dd/discord-bot/internal/modules/tickets"
 )
 
@@ -32,7 +31,6 @@ func All(a *app.App) []app.Module {
 		giveaways.New(a),
 		polls.New(a),
 		reminders.New(a),
-		tags.New(a),
 		tickets.New(a),
 		birthdays.New(a),
 	}

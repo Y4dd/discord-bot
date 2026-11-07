@@ -46,7 +46,7 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 					Options: []discord.ApplicationCommandOption{
 						discord.ApplicationCommandOptionString{Name: "when", Description: "In how long (2h30m, 3d) or when (2026-12-01 09:00)", Required: true},
 						discord.ApplicationCommandOptionString{Name: "text", Description: "What to remind you about", Required: true, MaxLength: app.Ptr(1000)},
-						discord.ApplicationCommandOptionString{Name: "timezone", Description: "Timezone for an absolute time (default UTC)"},
+						discord.ApplicationCommandOptionString{Name: "timezone", Description: "Timezone for an absolute time (default: yours, or the server's)", Autocomplete: true},
 						discord.ApplicationCommandOptionBool{Name: "dm", Description: "Remind me in DMs instead of this channel"},
 					},
 				},
@@ -68,6 +68,7 @@ func (m *Module) Register(r handler.Router) {
 		r.SlashCommand("/list", m.list)
 		r.SlashCommand("/cancel", m.cancel)
 		r.Autocomplete("/cancel", m.autocomplete)
+		r.Autocomplete("/me", app.TimezoneAutocomplete("timezone"))
 	})
 }
 
@@ -93,13 +94,16 @@ func ParseWhen(s string, loc *time.Location, now time.Time) (time.Time, error) {
 }
 
 func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
-	loc := time.UTC
+	tzName, _, err := m.app.UserTimezone(e.Ctx, *e.GuildID(), e.User().ID)
+	if err != nil {
+		return err
+	}
+	loc := app.LoadLocation(tzName)
 	if tz, ok := d.OptString("timezone"); ok {
-		l, err := time.LoadLocation(tz)
-		if err != nil {
+		if !app.ValidTimezone(tz) || strings.EqualFold(tz, "local") {
 			return app.Errorf("Unknown timezone %q.", tz)
 		}
-		loc = l
+		loc = app.LoadLocation(tz)
 	}
 	now := time.Now()
 	at, err := ParseWhen(d.String("when"), loc, now)

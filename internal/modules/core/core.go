@@ -32,12 +32,28 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 	return []discord.ApplicationCommandCreate{
 		discord.SlashCommandCreate{Name: "ping", Description: "Check the bot's latency"},
 		discord.SlashCommandCreate{
+			Name: "timezone", Description: "Your personal timezone, used when you type dates (events, reminders)",
+			Contexts: app.GuildOnly,
+			Options: []discord.ApplicationCommandOption{
+				discord.ApplicationCommandOptionSubCommand{Name: "set", Description: "Set your timezone",
+					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionString{
+						Name: "timezone", Description: "Start typing a city, e.g. Amman, London, New_York", Required: true, Autocomplete: true}}},
+				discord.ApplicationCommandOptionSubCommand{Name: "show", Description: "Show your timezone and the server's"},
+				discord.ApplicationCommandOptionSubCommand{Name: "clear", Description: "Forget your timezone (use the server's)"},
+			},
+		},
+		discord.SlashCommandCreate{
 			Name:                     "config",
 			Description:              "Configure the bot for this server",
 			Contexts:                 app.GuildOnly,
 			DefaultMemberPermissions: app.Perms(discord.PermissionManageGuild),
 			Options: []discord.ApplicationCommandOption{
 				discord.ApplicationCommandOptionSubCommand{Name: "view", Description: "Show the current configuration"},
+				discord.ApplicationCommandOptionSubCommand{
+					Name: "timezone", Description: "Default timezone for events, reminders and birthdays",
+					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionString{
+						Name: "timezone", Description: "IANA timezone, e.g. Asia/Amman or America/New_York", Required: true, Autocomplete: true}},
+				},
 				discord.ApplicationCommandOptionSubCommand{
 					Name: "modlog", Description: "Set the moderation log channel",
 					Options: []discord.ApplicationCommandOption{channelOpt("channel", "Channel for mod logs (omit to disable)", false)},
@@ -103,8 +119,17 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 					},
 				},
 				discord.ApplicationCommandOptionSubCommand{
-					Name: "dj", Description: "Restrict queue-controlling music commands to a role",
-					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionRole{Name: "role", Description: "DJ role (omit to allow everyone)"}},
+					Name: "dj", Description: "Set the DJ role (who can play and control music)",
+					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionRole{Name: "role", Description: "DJ role", Required: true}},
+				},
+				discord.ApplicationCommandOptionSubCommand{
+					Name: "dj-mode", Description: "Require the DJ role for music, or let everyone use it",
+					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionString{
+						Name: "mode", Description: "Who can use music", Required: true,
+						Choices: []discord.ApplicationCommandOptionChoiceString{
+							{Name: "DJ role required (default)", Value: "dj"},
+							{Name: "Everyone", Value: "everyone"},
+						}}},
 				},
 			},
 		},
@@ -113,8 +138,23 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 
 func (m *Module) Register(r handler.Router) {
 	r.SlashCommand("/ping", m.ping)
+	r.Route("/timezone", func(r handler.Router) {
+		r.SlashCommand("/set", m.setTimezone)
+		r.SlashCommand("/show", m.showTimezone)
+		r.SlashCommand("/clear", m.clearTimezone)
+		r.Autocomplete("/set", app.TimezoneAutocomplete("timezone"))
+	})
 	r.Route("/config", func(r handler.Router) {
 		r.SlashCommand("/view", m.view)
+		r.SlashCommand("/timezone", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
+			tz := strings.TrimSpace(d.String("timezone"))
+			if !app.ValidTimezone(tz) || strings.EqualFold(tz, "local") {
+				return app.Errorf("Unknown timezone %q. Pick one from the list or use an IANA name like `Europe/Berlin`.", tz)
+			}
+			s.Timezone = tz
+			return nil
+		}))
+		r.Autocomplete("/timezone", app.TimezoneAutocomplete("timezone"))
 		r.SlashCommand("/modlog", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
 			s.ModLogChannel = d.Snowflake("channel")
 			return nil
@@ -190,7 +230,15 @@ func (m *Module) Register(r handler.Router) {
 			return nil
 		}))
 		r.SlashCommand("/dj", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
-			s.DJRole = d.Snowflake("role")
+			role := d.Role("role")
+			if role.ID == *d.GuildID() {
+				return app.Errorf("Pick a specific role. To let everyone use music, run `/config dj-mode mode:Everyone`.")
+			}
+			s.DJRole = role.ID
+			return nil
+		}))
+		r.SlashCommand("/dj-mode", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
+			s.MusicOpen = d.String("mode") == "everyone"
 			return nil
 		}))
 	})
@@ -292,6 +340,7 @@ func renderSettings(s guildcfg.Settings) discord.Embed {
 		Title: "Server configuration",
 		Color: app.ColorInfo,
 		Fields: []discord.EmbedField{
+			{Name: "General", Value: fmt.Sprintf("Timezone: %s (now %s)", s.TZName(), time.Now().In(s.Loc()).Format("Mon 15:04"))},
 			{Name: "Moderation", Value: "Mod log: " + ch(s.ModLogChannel) + "\nEscalation: " + escalation},
 			{Name: "Onboarding", Value: "Welcome channel: " + ch(s.WelcomeChannel) +
 				"\nWelcome: " + orDefault(s.WelcomeMessage, guildcfg.DefaultWelcomeMessage) +
@@ -301,7 +350,57 @@ func renderSettings(s guildcfg.Settings) discord.Embed {
 				ch(s.StarboardChannel), s.StarEmoji(), s.StarThreshold(), leveling, rewards)},
 			{Name: "Utility", Value: "Ticket support: " + role(s.TicketSupportRole) + ", log: " + ch(s.TicketLogChannel) +
 				"\nBirthdays: " + ch(s.BirthdayChannel) + ", role: " + role(s.BirthdayRole)},
-			{Name: "Music", Value: "DJ role: " + role(s.DJRole)},
+			{Name: "Music", Value: "Access: " + musicAccess(s) + "\nDJ role: " + role(s.DJRole)},
 		},
 	}
+}
+
+func musicAccess(s guildcfg.Settings) string {
+	switch {
+	case s.MusicOpen:
+		return "everyone"
+	case s.DJRole == 0:
+		return "admins only (no DJ role set: use `/config dj`)"
+	default:
+		return "DJ role and admins"
+	}
+}
+
+func (m *Module) setTimezone(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	tz := strings.TrimSpace(d.String("timezone"))
+	if !app.ValidTimezone(tz) || strings.EqualFold(tz, "local") {
+		return app.Errorf("Unknown timezone %q. Pick one from the list, or use an IANA name like `Europe/Berlin`.", tz)
+	}
+	if err := m.app.Users.SetTimezone(e.Ctx, e.User().ID, tz); err != nil {
+		return err
+	}
+	now := time.Now().In(app.LoadLocation(tz))
+	return e.CreateMessage(app.Success("Your timezone is now **%s** (it's %s there). Dates you type for events and reminders will use it.",
+		tz, now.Format("Mon 15:04")))
+}
+
+func (m *Module) showTimezone(_ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	personal, err := m.app.Users.Timezone(e.Ctx, e.User().ID)
+	if err != nil {
+		return err
+	}
+	cfg, err := m.app.Settings.Get(e.Ctx, *e.GuildID())
+	if err != nil {
+		return err
+	}
+	line := func(tz string) string {
+		return fmt.Sprintf("**%s** (now %s)", tz, time.Now().In(app.LoadLocation(tz)).Format("Mon 15:04"))
+	}
+	mine := "*not set*, so the server's is used. Set it with `/timezone set`."
+	if personal != "" {
+		mine = line(personal)
+	}
+	return e.CreateMessage(app.Ephemeral("Your timezone: %s\nServer timezone: %s", mine, line(cfg.TZName())))
+}
+
+func (m *Module) clearTimezone(_ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	if err := m.app.Users.SetTimezone(e.Ctx, e.User().ID, ""); err != nil {
+		return err
+	}
+	return e.CreateMessage(app.Success("Cleared. The server's timezone will be used for your dates."))
 }

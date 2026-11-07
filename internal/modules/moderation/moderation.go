@@ -191,11 +191,13 @@ func (m *Module) notify(userID snowflake.ID, guildID snowflake.ID, text string) 
 	_, _ = m.app.Client.Rest.CreateMessage(ch.ID(), discord.MessageCreate{Content: fmt.Sprintf("You have been %s in %s.", text, guildName)})
 }
 
+// respondCase confirms an action to the moderator only; the public record is the mod log.
 func (m *Module) respondCase(e *handler.CommandEvent, c *Case, summary string) error {
 	return e.CreateMessage(discord.MessageCreate{
 		Content:         summary,
 		Embeds:          []discord.Embed{caseEmbed(c)},
 		AllowedMentions: &discord.AllowedMentions{},
+		Flags:           discord.MessageFlagEphemeral,
 	})
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/Y4dd/discord-bot/internal/config"
 	"github.com/Y4dd/discord-bot/internal/guildcfg"
 	"github.com/Y4dd/discord-bot/internal/scheduler"
+	"github.com/Y4dd/discord-bot/internal/usercfg"
 )
 
 // App is the dependency container handed to every module.
@@ -22,6 +23,7 @@ type App struct {
 	DB        *sql.DB
 	Scheduler *scheduler.Scheduler
 	Settings  *guildcfg.Store
+	Users     *usercfg.Store
 	Config    config.Config
 	Logger    *slog.Logger
 }

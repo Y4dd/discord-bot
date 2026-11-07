@@ -1,9 +1,9 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/handler"
@@ -40,30 +40,72 @@ func Success(format string, args ...any) discord.MessageCreate {
 	}
 }
 
-// ErrorHandler returns the mux error handler: user errors are shown, others are logged.
+// ErrorHandler returns the mux error handler. Every failure is explained to the user privately;
+// unexpected ones are logged with a reference code shown to the user.
 func ErrorHandler(logger *slog.Logger) handler.ErrorHandler {
 	return func(e *handler.InteractionEvent, err error) {
-		msg := "Something went wrong while handling that. Please try again."
-		var ue *UserError
-		if errors.As(err, &ue) {
-			msg = ue.Msg
+		action := actionName(e)
+		ex := Explain(err)
+		ref := ""
+		if ex.Internal {
+			ref = newRef()
+			logger.Error("interaction failed", slog.String("ref", ref), slog.String("action", action), slog.Any("err", err),
+				slog.String("guild", fmt.Sprint(e.GuildID())), slog.String("user", e.User().ID.String()))
 		} else {
-			logger.Error("interaction handler failed",
-				slog.Any("err", err),
-				slog.String("guild", fmt.Sprint(e.GuildID())),
-				slog.Int("type", int(e.Type())))
+			logger.Debug("interaction refused", slog.String("action", action), slog.Any("err", err))
 		}
-		reply := discord.MessageCreate{
-			Embeds: []discord.Embed{{Description: "❌ " + msg, Color: ColorError}},
-			Flags:  discord.MessageFlagEphemeral,
+		if e.Type() == discord.InteractionTypeAutocomplete {
+			_ = e.AutocompleteResult(nil) // autocomplete can't show messages
+			return
 		}
-		// If the interaction was already acknowledged (deferred), fall back to a followup.
-		if err := e.CreateMessage(reply); err != nil {
-			if _, err := e.Client().Rest.CreateFollowupMessage(e.ApplicationID(), e.Token(), reply); err != nil {
-				logger.Debug("could not deliver error reply", slog.Any("err", err))
-			}
+		embed := discord.Embed{Title: "Couldn't " + action, Description: ex.Message, Color: ColorError}
+		if ex.Hint != "" {
+			embed.Fields = []discord.EmbedField{{Name: "What you can do", Value: ex.Hint}}
+		}
+		if ref != "" {
+			embed.Footer = &discord.EmbedFooter{Text: "Reference: " + ref}
+		}
+		reply := discord.MessageCreate{Embeds: []discord.Embed{embed}, Flags: discord.MessageFlagEphemeral, AllowedMentions: &discord.AllowedMentions{}}
+		if err := e.CreateMessage(reply); err == nil {
+			return
+		}
+		// Already acknowledged: remove our "thinking…" placeholder (it may be public) and answer privately.
+		removePlaceholder(e)
+		if _, err := e.Client().Rest.CreateFollowupMessage(e.ApplicationID(), e.Token(), reply); err != nil {
+			logger.Debug("could not deliver error reply", slog.Any("err", err))
 		}
 	}
+}
+
+// removePlaceholder deletes a deferred "thinking…" response. For components, the original response
+// may instead be the message the button lives on (after a deferred update), which must never be deleted.
+func removePlaceholder(e *handler.InteractionEvent) {
+	if ci, ok := e.Interaction.(discord.ComponentInteraction); ok {
+		resp, err := e.GetInteractionResponse()
+		if err != nil || resp.ID == ci.Message.ID {
+			return
+		}
+	}
+	_ = e.DeleteInteractionResponse()
+}
+
+// actionName describes the interaction for an error title, e.g. "run /event create" or "use that button".
+func actionName(e *handler.InteractionEvent) string {
+	switch i := e.Interaction.(type) {
+	case discord.ApplicationCommandInteraction:
+		if d, ok := i.Data.(discord.SlashCommandInteractionData); ok {
+			return "run /" + strings.TrimPrefix(strings.ReplaceAll(d.CommandPath(), "/", " "), " ")
+		}
+		return "run that command"
+	case discord.ComponentInteraction:
+		if i.Data.Type() == discord.ComponentTypeButton {
+			return "use that button"
+		}
+		return "use that menu"
+	case discord.ModalSubmitInteraction:
+		return "submit that form"
+	}
+	return "do that"
 }
 
 // RequireGuild returns an error when the interaction is not in a guild.

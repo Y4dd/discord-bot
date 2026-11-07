@@ -57,6 +57,7 @@ type Player struct {
 	frames      int64
 	offset      time.Duration
 	npMessage   snowflake.ID
+	lastAction  string // shown on the now-playing message instead of posting a chat line
 	idleTimer   *time.Timer
 	aloneTimer  *time.Timer
 	destroyed   bool
@@ -195,6 +196,8 @@ func (p *Player) play(t *Track, seek time.Duration) {
 	p.mu.Unlock()
 	if seek == 0 {
 		p.postNowPlaying(t)
+	} else {
+		p.refreshNowPlaying()
 	}
 }
 
@@ -311,13 +314,36 @@ type Snapshot struct {
 	Loop     LoopMode
 	Volume   int
 	Loading  bool
+	// LastAction is the most recent control action, e.g. "⏸ Paused by Amjad".
+	LastAction string
 }
 
 func (p *Player) Snapshot() Snapshot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return Snapshot{Current: p.current, Queue: append([]*Track(nil), p.queue...), Position: p.positionLocked(),
-		Paused: p.paused, Loop: p.loop, Volume: p.volume, Loading: p.loading}
+		Paused: p.paused, Loop: p.loop, Volume: p.volume, Loading: p.loading, LastAction: p.lastAction}
+}
+
+// Note records an action (shown on the now-playing message) and refreshes that message,
+// so controls give feedback without posting new lines in the channel.
+func (p *Player) Note(action string) {
+	p.mu.Lock()
+	p.lastAction = action
+	p.mu.Unlock()
+	p.refreshNowPlaying()
+}
+
+func (p *Player) refreshNowPlaying() {
+	p.mu.Lock()
+	id, ch := p.npMessage, p.textChannel
+	p.mu.Unlock()
+	if id == 0 {
+		return
+	}
+	_, _ = p.m.app.Client.Rest.UpdateMessage(ch, id, discord.MessageUpdate{
+		Embeds: &[]discord.Embed{nowPlayingEmbed(p.Snapshot())},
+	})
 }
 
 func (p *Player) positionLocked() time.Duration {
@@ -413,7 +439,7 @@ func (p *Player) postNowPlaying(t *Track) {
 	}
 	msg, err := p.m.app.Client.Rest.CreateMessage(ch, discord.MessageCreate{
 		Embeds:          []discord.Embed{nowPlayingEmbed(p.Snapshot())},
-		Components:      []discord.LayoutComponent{controlsRow()},
+		Components:      controls(),
 		AllowedMentions: &discord.AllowedMentions{},
 	})
 	if err != nil {
@@ -434,12 +460,15 @@ func (p *Player) clearNowPlaying() {
 	}
 }
 
-func controlsRow() discord.LayoutComponent {
-	return discord.NewActionRow(
-		discord.NewSecondaryButton("⏯ Pause/Resume", "/music/pause"),
-		discord.NewPrimaryButton("⏭ Skip", "/music/skip"),
-		discord.NewSecondaryButton("🔁 Loop", "/music/loop"),
-		discord.NewSecondaryButton("🔀 Shuffle", "/music/shuffle"),
-		discord.NewDangerButton("⏹ Stop", "/music/stop"),
-	)
+func controls() []discord.LayoutComponent {
+	return []discord.LayoutComponent{
+		discord.NewActionRow(
+			discord.NewSecondaryButton("⏯ Pause/Resume", "/music/pause"),
+			discord.NewPrimaryButton("⏭ Skip", "/music/skip"),
+			discord.NewSecondaryButton("🔁 Loop", "/music/loop"),
+			discord.NewSecondaryButton("🔀 Shuffle", "/music/shuffle"),
+			discord.NewDangerButton("⏹ Stop", "/music/stop"),
+		),
+		discord.NewActionRow(discord.NewSecondaryButton("❤️ Like", "/music-like")),
+	}
 }

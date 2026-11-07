@@ -40,13 +40,15 @@ type Module struct {
 
 // draft holds /event create options while the user fills in the modal.
 type draft struct {
-	channelID snowflake.ID
-	location  string
-	tz        string
-	pingRole  snowflake.ID
-	reminders []int
-	announce  snowflake.ID
-	created   time.Time
+	channelID  snowflake.ID
+	location   string
+	tz         string
+	tzSource   string // shown in the form: why this timezone was picked
+	customRule string // raw RRULE from custom_repeat; replaces the Repeat dropdown
+	pingRole   snowflake.ID
+	reminders  []int
+	announce   snowflake.ID
+	created    time.Time
 }
 
 func New(a *app.App) *Module {
@@ -71,9 +73,10 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 						discord.ApplicationCommandOptionChannel{Name: "channel", Description: "Voice or stage channel (omit for an external event)",
 							ChannelTypes: []discord.ChannelType{discord.ChannelTypeGuildVoice, discord.ChannelTypeGuildStageVoice}},
 						discord.ApplicationCommandOptionString{Name: "location", Description: "Location for external events (e.g. a URL or place)", MaxLength: app.Ptr(100)},
-						discord.ApplicationCommandOptionString{Name: "timezone", Description: "IANA timezone, e.g. Europe/London (default UTC)", Autocomplete: true},
+						discord.ApplicationCommandOptionString{Name: "timezone", Description: "Timezone you type the start in (default: yours from /timezone set, else the server's)", Autocomplete: true},
 						discord.ApplicationCommandOptionRole{Name: "ping_role", Description: "Role to ping in reminders"},
 						discord.ApplicationCommandOptionString{Name: "reminders", Description: "When to remind, e.g. '1d, 15m' (default) or 'none'"},
+						discord.ApplicationCommandOptionString{Name: "custom_repeat", Description: "Advanced: RRULE like FREQ=WEEKLY;BYDAY=MO,WE (replaces the Repeat dropdown)", MaxLength: app.Ptr(200)},
 					},
 				},
 				discord.ApplicationCommandOptionSubCommand{Name: "list", Description: "List upcoming events"},
@@ -112,7 +115,7 @@ func (m *Module) Register(r handler.Router) {
 		r.SlashCommand("/info", m.info)
 		r.SlashCommand("/edit", m.edit)
 		r.SlashCommand("/cancel", m.cancel)
-		r.Autocomplete("/create", m.autocompleteTimezone)
+		r.Autocomplete("/create", app.TimezoneAutocomplete("timezone"))
 		for _, sub := range []string{"/info", "/edit", "/cancel"} {
 			r.Autocomplete(sub, m.autocompleteSeries)
 		}
@@ -132,7 +135,17 @@ func (m *Module) Jobs() map[string]scheduler.HandlerFunc {
 // ---- create ----
 
 func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
-	dr := draft{tz: "UTC", reminders: []int{1440, 15}, announce: e.Channel().ID(), created: time.Now()}
+	// Dates are typed in the creator's own timezone; Discord timestamps then show them
+	// in every viewer's local time.
+	tz, src, err := m.app.UserTimezone(e.Ctx, *e.GuildID(), e.User().ID)
+	if err != nil {
+		return err
+	}
+	dr := draft{tz: tz, reminders: []int{1440, 15}, announce: e.Channel().ID(), created: time.Now()}
+	dr.tzSource = "your timezone"
+	if src == app.TZServer {
+		dr.tzSource = "server timezone. Set yours with /timezone set"
+	}
 	if ch, ok := d.OptChannel("channel"); ok {
 		dr.channelID = ch.ID
 	}
@@ -141,10 +154,22 @@ func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.Comman
 		return app.Errorf("Pick a voice/stage `channel`, or give a `location` for an external event.")
 	}
 	if tz, ok := d.OptString("timezone"); ok {
-		if _, err := time.LoadLocation(tz); err != nil {
+		if !app.ValidTimezone(tz) || strings.EqualFold(tz, "local") {
 			return app.Errorf("Unknown timezone %q. Use an IANA name like `America/New_York`.", tz)
 		}
 		dr.tz = tz
+		dr.tzSource = "from the timezone option"
+	}
+	if raw, ok := d.OptString("custom_repeat"); ok && strings.TrimSpace(raw) != "" {
+		// Raw rules don't depend on the start date, so they can be validated before the form opens.
+		rule, err := NormalizeRecurrence(raw, time.Now())
+		if err != nil {
+			return app.Errorf("%v", err)
+		}
+		if rule == "" {
+			return app.Errorf("`custom_repeat` must be an RRULE such as `FREQ=WEEKLY;BYDAY=MO,WE`. For simple repeats use the dropdown in the form.")
+		}
+		dr.customRule = rule
 	}
 	dr.pingRole = d.Snowflake("ping_role")
 	if r, ok := d.OptString("reminders"); ok {
@@ -166,13 +191,35 @@ func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.Comman
 	m.draftsMu.Unlock()
 
 	example := time.Now().In(mustLoc(dr.tz)).Add(48*time.Hour).Format("2006-01-02") + " 19:00"
-	return e.Modal(discord.NewModalCreate("/event-create/"+nonce, "Create event").
+	modal := discord.NewModalCreate("/event-create/"+nonce, "Create event").
 		AddLabel("Title", discord.NewShortTextInput("title").WithMaxLength(100).WithRequired(true)).
-		AddLabel("Start ("+dr.tz+", YYYY-MM-DD HH:MM)", discord.NewShortTextInput("start").WithPlaceholder(example).WithRequired(true)).
-		AddLabel("Duration", discord.NewShortTextInput("duration").WithValue("1h").WithRequired(true)).
-		AddLabel("Repeat", discord.NewShortTextInput("repeat").WithValue("none").
-			WithPlaceholder("none, daily, weekdays, weekly, biweekly, monthly, monthly-nth, yearly, or RRULE").WithRequired(false)).
-		AddLabel("Description", discord.NewParagraphTextInput("description").WithMaxLength(1000).WithRequired(false)))
+		AddComponents(discord.NewLabel("Start (YYYY-MM-DD HH:MM, 24h)", discord.NewShortTextInput("start").WithPlaceholder(example).WithRequired(true)).
+			WithDescription(truncate("In "+dr.tz+" ("+dr.tzSource+")", 100))).
+		AddLabel("Duration (e.g. 1h, 90m, 2h30m)", discord.NewShortTextInput("duration").WithValue("1h").WithRequired(true))
+	if dr.customRule == "" {
+		modal = modal.AddLabel("Repeat", repeatMenu())
+	}
+	return e.Modal(modal.AddLabel("Description", discord.NewParagraphTextInput("description").WithMaxLength(1000).WithRequired(false)))
+}
+
+// repeatOptions are the dropdown choices; values are NormalizeRecurrence presets.
+var repeatOptions = []struct{ value, label, desc string }{
+	{"none", "Does not repeat", "A one-off event"},
+	{"daily", "Daily", "Every day at the start time"},
+	{"weekdays", "Every weekday", "Monday to Friday"},
+	{"weekly", "Weekly", "Every week on the start date's weekday"},
+	{"biweekly", "Every 2 weeks", "Every other week on the start date's weekday"},
+	{"monthly-nth", "Monthly (same weekday)", "e.g. every 2nd Tuesday, based on the start date"},
+	{"monthly", "Monthly (same date)", "e.g. every 15th; skips months without that date"},
+	{"yearly", "Yearly", "Every year on the start date"},
+}
+
+func repeatMenu() discord.StringSelectMenuComponent {
+	opts := make([]discord.StringSelectMenuOption, len(repeatOptions))
+	for i, o := range repeatOptions {
+		opts[i] = discord.NewStringSelectMenuOption(o.label, o.value).WithDescription(o.desc).WithDefault(i == 0)
+	}
+	return discord.NewStringSelectMenu("repeat", "How often?", opts...).WithMinValues(1).WithMaxValues(1)
 }
 
 func (m *Module) createSubmit(e *handler.ModalEvent) error {
@@ -199,9 +246,15 @@ func (m *Module) createSubmit(e *handler.ModalEvent) error {
 	if dur > 7*24*time.Hour {
 		return app.Errorf("Events can last at most 7 days.")
 	}
-	rule, err := NormalizeRecurrence(e.Data.Text("repeat"), start)
-	if err != nil {
-		return app.Errorf("%v", err)
+	rule := dr.customRule
+	if rule == "" {
+		choice := "none"
+		if v := e.Data.StringValues("repeat"); len(v) > 0 {
+			choice = v[0]
+		}
+		if rule, err = NormalizeRecurrence(choice, start); err != nil {
+			return app.Errorf("%v", err)
+		}
 	}
 	if rule != "" {
 		// Make sure the start itself is an occurrence (e.g. BYDAY=MO with a Tuesday start would skip it).
@@ -433,7 +486,7 @@ func (m *Module) list(_ discord.SlashCommandInteractionData, e *handler.CommandE
 	}
 	return e.CreateMessage(discord.MessageCreate{Embeds: []discord.Embed{{
 		Title: "Upcoming events", Description: b.String(), Color: app.ColorInfo,
-	}}})
+	}}, Flags: discord.MessageFlagEphemeral})
 }
 
 func (m *Module) info(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -445,6 +498,7 @@ func (m *Module) info(d discord.SlashCommandInteractionData, e *handler.CommandE
 		Content:    eventURL(s),
 		Embeds:     []discord.Embed{m.seriesEmbed(e.Ctx, s)},
 		Components: []discord.LayoutComponent{rsvpRow(s)},
+		Flags:      discord.MessageFlagEphemeral,
 	})
 }
 
@@ -665,52 +719,9 @@ func (m *Module) autocompleteSeries(e *handler.AutocompleteEvent) error {
 	return e.AutocompleteResult(choices)
 }
 
-func (m *Module) autocompleteTimezone(e *handler.AutocompleteEvent) error {
-	if e.Data.Focused().Name != "timezone" {
-		return e.AutocompleteResult(nil)
-	}
-	query := strings.ToLower(strings.TrimSpace(e.Data.String("timezone")))
-	var choices []discord.AutocompleteChoice
-	if query != "" {
-		// Accept any valid IANA name typed exactly, even if not in the curated list.
-		if _, err := time.LoadLocation(e.Data.String("timezone")); err == nil {
-			choices = append(choices, discord.AutocompleteChoiceString{Name: e.Data.String("timezone"), Value: e.Data.String("timezone")})
-		}
-	}
-	for _, tz := range commonTimezones {
-		if len(choices) == 25 {
-			break
-		}
-		if query == "" || strings.Contains(strings.ToLower(tz), query) {
-			if len(choices) > 0 && choices[0].ChoiceName() == tz {
-				continue
-			}
-			choices = append(choices, discord.AutocompleteChoiceString{Name: tz, Value: tz})
-		}
-	}
-	return e.AutocompleteResult(choices)
-}
-
-var commonTimezones = []string{
-	"UTC", "Europe/London", "Europe/Dublin", "Europe/Lisbon", "Europe/Paris", "Europe/Berlin", "Europe/Amsterdam",
-	"Europe/Madrid", "Europe/Rome", "Europe/Stockholm", "Europe/Warsaw", "Europe/Athens", "Europe/Istanbul",
-	"Europe/Moscow", "Africa/Cairo", "Africa/Lagos", "Africa/Johannesburg", "Asia/Dubai", "Asia/Riyadh",
-	"Asia/Amman", "Asia/Jerusalem", "Asia/Tehran", "Asia/Karachi", "Asia/Kolkata", "Asia/Dhaka", "Asia/Bangkok",
-	"Asia/Jakarta", "Asia/Singapore", "Asia/Manila", "Asia/Shanghai", "Asia/Hong_Kong", "Asia/Seoul", "Asia/Tokyo",
-	"Australia/Perth", "Australia/Adelaide", "Australia/Sydney", "Pacific/Auckland", "America/St_Johns",
-	"America/Halifax", "America/New_York", "America/Toronto", "America/Chicago", "America/Mexico_City",
-	"America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Vancouver", "America/Anchorage",
-	"Pacific/Honolulu", "America/Sao_Paulo", "America/Argentina/Buenos_Aires", "America/Bogota", "America/Lima",
-}
-
 // ---- utils ----
 
-func mustLoc(tz string) *time.Location {
-	if loc, err := time.LoadLocation(tz); err == nil {
-		return loc
-	}
-	return time.UTC
-}
+func mustLoc(tz string) *time.Location { return app.LoadLocation(tz) }
 
 func maxTime(a, b time.Time) time.Time {
 	if a.After(b) {

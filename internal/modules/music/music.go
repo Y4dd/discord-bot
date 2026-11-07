@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,13 +18,15 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/discord-bot/internal/guildcfg"
 )
 
 const queuePageSize = 10
 
 type Module struct {
-	app      *app.App
-	resolver *Resolver
+	app       *app.App
+	resolver  *Resolver
+	playlists *PlaylistStore
 
 	mu      sync.Mutex
 	players map[snowflake.ID]*Player
@@ -32,10 +35,11 @@ type Module struct {
 
 func New(a *app.App) *Module {
 	return &Module{
-		app:      a,
-		resolver: NewResolver(a.Config.YtDlpPath, a.Config.SpotifyClientID, a.Config.SpotifyClientSecret),
-		players:  map[snowflake.ID]*Player{},
-		joining:  map[snowflake.ID]bool{},
+		app:       a,
+		resolver:  NewResolver(a.Config.YtDlpPath, a.Config.SpotifyClientID, a.Config.SpotifyClientSecret),
+		playlists: &PlaylistStore{db: a.DB},
+		players:   map[snowflake.ID]*Player{},
+		joining:   map[snowflake.ID]bool{},
 	}
 }
 
@@ -47,6 +51,7 @@ func guildCmd(name, desc string, opts ...discord.ApplicationCommandOption) disco
 
 func (m *Module) Commands() []discord.ApplicationCommandCreate {
 	return []discord.ApplicationCommandCreate{
+		m.playlistCommand(),
 		guildCmd("play", "Play a song or playlist from YouTube, SoundCloud or Spotify, or search YouTube",
 			discord.ApplicationCommandOptionString{Name: "query", Description: "URL or search terms", Required: true, MaxLength: app.Ptr(500)},
 			discord.ApplicationCommandOptionBool{Name: "next", Description: "Add to the front of the queue"}),
@@ -85,6 +90,7 @@ func (m *Module) Register(r handler.Router) {
 	r.SlashCommand("/remove", m.control(m.remove))
 	r.SlashCommand("/volume", m.control(m.volume))
 	r.ButtonComponent("/music/{action}", m.button)
+	m.registerPlaylists(r)
 }
 
 func (m *Module) Listeners() []bot.EventListener {
@@ -206,11 +212,14 @@ func (m *Module) userChannel(guildID, userID snowflake.ID) (snowflake.ID, bool) 
 
 func (m *Module) play(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	guildID := *e.GuildID()
+	if err := m.checkDJ(e.Ctx, guildID, e.Member()); err != nil {
+		return err
+	}
 	channelID, ok := m.userChannel(guildID, e.User().ID)
 	if !ok {
 		return app.Errorf("Join a voice channel first.")
 	}
-	if err := e.DeferCreateMessage(false); err != nil {
+	if err := e.DeferCreateMessage(true); err != nil {
 		return err
 	}
 	resolved, isPlaylist, err := m.resolver.Resolve(e.Ctx, d.String("query"), e.User().ID)
@@ -232,6 +241,12 @@ func (m *Module) play(d discord.SlashCommandInteractionData, e *handler.CommandE
 	if err != nil {
 		return err
 	}
+	switch {
+	case isPlaylist:
+		p.Note(fmt.Sprintf("📃 %s queued %d tracks", e.User().EffectiveName(), len(tracks)))
+	case pos > 0:
+		p.Note("➕ " + e.User().EffectiveName() + " queued " + tracks[0].Title)
+	}
 	var msg string
 	switch {
 	case isPlaylist:
@@ -247,7 +262,7 @@ func (m *Module) play(d discord.SlashCommandInteractionData, e *handler.CommandE
 
 type controlFunc func(p *Player, d discord.SlashCommandInteractionData, e *handler.CommandEvent) error
 
-// control wraps commands that change playback: requires an active player, the user in its channel, and DJ rights.
+// control wraps commands that change playback: requires an active player, the user in its channel, and music access.
 func (m *Module) control(fn controlFunc) handler.SlashCommandHandler {
 	return func(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 		p, err := m.authorize(e.Ctx, *e.GuildID(), e.Member())
@@ -267,27 +282,51 @@ func (m *Module) authorize(ctx context.Context, guildID snowflake.ID, member *di
 	if ch, ok := m.userChannel(guildID, member.User.ID); !ok || ch != botChannel {
 		return nil, app.Errorf("You need to be in %s to control playback.", discord.ChannelMention(botChannel))
 	}
-	cfg, err := m.app.Settings.Get(ctx, guildID)
-	if err != nil {
+	if err := m.checkDJ(ctx, guildID, member); err != nil {
 		return nil, err
 	}
-	if cfg.DJRole == 0 || member.Permissions.Has(discord.PermissionManageGuild) || m.listeners(guildID, botChannel) <= 1 {
-		return p, nil
+	return p, nil
+}
+
+// checkDJ enforces the server's music access mode. Admins (Manage Server) always pass.
+func (m *Module) checkDJ(ctx context.Context, guildID snowflake.ID, member *discord.ResolvedMember) error {
+	cfg, err := m.app.Settings.Get(ctx, guildID)
+	if err != nil {
+		return err
 	}
-	for _, r := range member.RoleIDs {
-		if r == cfg.DJRole {
-			return p, nil
-		}
+	return musicAccess(cfg, member.Permissions, member.RoleIDs)
+}
+
+func musicAccess(cfg guildcfg.Settings, perms discord.Permissions, roles []snowflake.ID) error {
+	if cfg.MusicOpen || perms.Has(discord.PermissionManageGuild) {
+		return nil
 	}
-	return nil, app.Errorf("You need the %s role to control playback.", discord.RoleMention(cfg.DJRole))
+	if cfg.DJRole == 0 {
+		return app.Errorf("Music is limited to DJs, but no DJ role is set up yet. Ask an admin to run `/config dj` (or `/config dj-mode mode:Everyone`).")
+	}
+	if slices.Contains(roles, cfg.DJRole) {
+		return nil
+	}
+	return app.Errorf("You need the %s role to use music.", discord.RoleMention(cfg.DJRole))
+}
+
+// by labels an action for the now-playing message.
+func by(e interface{ User() discord.User }) string { return " by " + e.User().EffectiveName() }
+
+// done confirms a control action to the invoker only; everyone else sees it on the now-playing message.
+func done(e *handler.CommandEvent, format string, args ...any) error {
+	return e.CreateMessage(discord.MessageCreate{
+		Content: fmt.Sprintf(format, args...), Flags: discord.MessageFlagEphemeral, AllowedMentions: &discord.AllowedMentions{},
+	})
 }
 
 func (m *Module) skip(p *Player, _ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	prev := p.Skip()
 	if prev == nil {
-		return e.CreateMessage(app.Ephemeral("Nothing to skip."))
+		return app.Errorf("Nothing to skip.")
 	}
-	return e.CreateMessage(discord.MessageCreate{Content: "⏭ Skipped " + trackLink(prev), AllowedMentions: &discord.AllowedMentions{}})
+	p.Note("⏭ Skipped " + prev.Title + by(e))
+	return done(e, "⏭ Skipped %s", trackLink(prev))
 }
 
 func (m *Module) pause(paused bool) controlFunc {
@@ -299,15 +338,18 @@ func (m *Module) pause(paused bool) controlFunc {
 			return app.Errorf("Not paused.")
 		}
 		if paused {
-			return e.CreateMessage(discord.MessageCreate{Content: "⏸ Paused."})
+			p.Note("⏸ Paused" + by(e))
+			return done(e, "⏸ Paused.")
 		}
-		return e.CreateMessage(discord.MessageCreate{Content: "▶️ Resumed."})
+		p.Note("▶️ Resumed" + by(e))
+		return done(e, "▶️ Resumed.")
 	}
 }
 
-func (m *Module) stop(_ *Player, _ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+func (m *Module) stop(p *Player, _ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	p.say("⏹ %s stopped the music.", e.User().EffectiveName())
 	m.destroy(*e.GuildID())
-	return e.CreateMessage(discord.MessageCreate{Content: "⏹ Stopped and left the channel."})
+	return done(e, "⏹ Stopped and left the channel.")
 }
 
 func (m *Module) seek(p *Player, d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -318,18 +360,21 @@ func (m *Module) seek(p *Player, d discord.SlashCommandInteractionData, e *handl
 	if err := p.Seek(pos); err != nil {
 		return err
 	}
-	return e.CreateMessage(discord.MessageCreate{Content: "⏩ Seeking to " + formatClock(pos)})
+	p.Note("⏩ Seeked to " + formatClock(pos) + by(e))
+	return done(e, "⏩ Seeking to %s", formatClock(pos))
 }
 
 func (m *Module) loop(p *Player, d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	mode := map[string]LoopMode{"off": LoopOff, "track": LoopTrack, "queue": LoopQueue}[d.String("mode")]
 	p.SetLoop(mode)
-	return e.CreateMessage(discord.MessageCreate{Content: "🔁 Loop: **" + mode.String() + "**"})
+	p.Note("🔁 Loop " + mode.String() + by(e))
+	return done(e, "🔁 Loop: **%s**", mode)
 }
 
 func (m *Module) shuffle(p *Player, _ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	n := p.Shuffle()
-	return e.CreateMessage(discord.MessageCreate{Content: fmt.Sprintf("🔀 Shuffled %d tracks.", n)})
+	p.Note("🔀 Shuffled" + by(e))
+	return done(e, "🔀 Shuffled %d tracks.", n)
 }
 
 func (m *Module) remove(p *Player, d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -337,13 +382,15 @@ func (m *Module) remove(p *Player, d discord.SlashCommandInteractionData, e *han
 	if err != nil {
 		return err
 	}
-	return e.CreateMessage(discord.MessageCreate{Content: "🗑 Removed " + trackLink(t), AllowedMentions: &discord.AllowedMentions{}})
+	p.Note("🗑 Removed " + t.Title + by(e))
+	return done(e, "🗑 Removed %s", trackLink(t))
 }
 
 func (m *Module) volume(p *Player, d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	v := d.Int("percent")
 	p.SetVolume(v)
-	return e.CreateMessage(discord.MessageCreate{Content: fmt.Sprintf("🔊 Volume set to **%d%%**.", v)})
+	p.Note(fmt.Sprintf("🔊 Volume %d%%%s", v, by(e)))
+	return done(e, "🔊 Volume set to **%d%%**.", v)
 }
 
 func (m *Module) showQueue(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -377,6 +424,7 @@ func (m *Module) showQueue(d discord.SlashCommandInteractionData, e *handler.Com
 				page, pages, len(s.Queue), formatClock(total), s.Loop, s.Volume)},
 		}},
 		AllowedMentions: &discord.AllowedMentions{},
+		Flags:           discord.MessageFlagEphemeral,
 	})
 }
 
@@ -391,42 +439,43 @@ func (m *Module) nowPlaying(_ discord.SlashCommandInteractionData, e *handler.Co
 	}
 	return e.CreateMessage(discord.MessageCreate{
 		Embeds:          []discord.Embed{nowPlayingEmbed(s)},
-		Components:      []discord.LayoutComponent{controlsRow()},
+		Components:      controls(),
 		AllowedMentions: &discord.AllowedMentions{},
+		Flags:           discord.MessageFlagEphemeral,
 	})
 }
 
+// button handles the now-playing controls. Feedback goes on the now-playing message itself
+// ("⏸ Paused by X") rather than new chat lines.
 func (m *Module) button(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
 	p, err := m.authorize(e.Ctx, *e.GuildID(), e.Member())
 	if err != nil {
 		return err
 	}
-	var msg string
 	switch e.Vars["action"] {
 	case "pause":
 		if p.SetPaused(true) {
-			msg = "⏸ Paused."
+			p.Note("⏸ Paused" + by(e))
 		} else if p.SetPaused(false) {
-			msg = "▶️ Resumed."
+			p.Note("▶️ Resumed" + by(e))
 		}
 	case "skip":
 		if prev := p.Skip(); prev != nil {
-			msg = "⏭ Skipped " + trackLink(prev)
+			p.Note("⏭ Skipped " + prev.Title + by(e))
 		}
+		return e.DeferUpdateMessage() // the next track posts a fresh now-playing message
 	case "loop":
-		msg = "🔁 Loop: **" + p.CycleLoop().String() + "**"
+		p.Note("🔁 Loop " + p.CycleLoop().String() + by(e))
 	case "shuffle":
-		msg = fmt.Sprintf("🔀 Shuffled %d tracks.", p.Shuffle())
+		p.Shuffle()
+		p.Note("🔀 Shuffled" + by(e))
 	case "stop":
+		p.say("⏹ %s stopped the music.", e.User().EffectiveName())
 		m.destroy(*e.GuildID())
-		msg = "⏹ Stopped."
-	}
-	if msg == "" {
 		return e.DeferUpdateMessage()
 	}
-	return e.CreateMessage(discord.MessageCreate{
-		Content: msg + " (by " + e.User().Mention() + ")", AllowedMentions: &discord.AllowedMentions{},
-	})
+	// Also refresh the message the button was on (it may be a /nowplaying copy).
+	return e.UpdateMessage(discord.MessageUpdate{Embeds: &[]discord.Embed{nowPlayingEmbed(p.Snapshot())}})
 }
 
 // ---- formatting ----
@@ -453,8 +502,16 @@ func nowPlayingEmbed(s Snapshot) discord.Embed {
 			{Name: "Source", Value: string(t.Source), Inline: app.Ptr(true)},
 			{Name: "Up next", Value: next, Inline: app.Ptr(true)},
 		},
-		Footer: &discord.EmbedFooter{Text: fmt.Sprintf("Loop: %s · Volume: %d%% · %d in queue", s.Loop, s.Volume, len(s.Queue))},
+		Footer: &discord.EmbedFooter{Text: footer(s)},
 	}
+}
+
+func footer(s Snapshot) string {
+	text := fmt.Sprintf("Loop: %s · Volume: %d%% · %d in queue", s.Loop, s.Volume, len(s.Queue))
+	if s.LastAction != "" {
+		text = s.LastAction + "\n" + text
+	}
+	return text
 }
 
 func progress(s Snapshot) string {
