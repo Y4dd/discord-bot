@@ -17,7 +17,6 @@ import (
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/disgo/handler"
-	"github.com/disgoorg/disgo/handler/middleware"
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/Y4dd/discord-bot/internal/app"
@@ -64,10 +63,7 @@ func run() error {
 	}
 	mods := modules.All(a)
 
-	router := handler.New()
-	router.Use(middleware.Go)
-	router.Error(app.ErrorHandler(logger))
-	router.DefaultContext(func() context.Context { return ctx })
+	router := app.NewRouter(ctx, logger)
 
 	var commands []discord.ApplicationCommandCreate
 	for _, m := range mods {
@@ -135,6 +131,7 @@ func run() error {
 		}
 	}
 	go a.Scheduler.Run(ctx)
+	go db.RunBackups(ctx, conn, cfg.DBPath, logger)
 
 	logger.Info("bot is running, press Ctrl-C to stop")
 	<-ctx.Done()

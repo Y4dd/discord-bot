@@ -41,7 +41,33 @@ docker compose up -d --build
 ```
 
 The image bundles ffmpeg, yt-dlp, Deno (which yt-dlp needs for YouTube) and libdave. The database is stored
-in the `bot-data` volume. YouTube changes often, so rebuild the image now and then to get a fresh yt-dlp.
+in the `bot-data` volume, and container logs are capped at about 30 MB.
+
+YouTube changes often, so refresh yt-dlp about once a month or when playback breaks. `--no-cache` matters:
+a plain rebuild reuses the old download.
+
+```sh
+docker compose build --pull --no-cache
+docker compose up -d
+```
+
+### Backups
+
+The bot snapshots its database once a day into `backups/` next to the database file and keeps the last 7.
+They live in the same volume as the database, so copy them elsewhere now and then:
+
+```sh
+docker compose cp bot:/data/backups ./backups
+```
+
+To restore one, stop the bot, replace the database (including its `-wal`/`-shm` files) and start it again:
+
+```sh
+docker compose stop bot
+docker compose run --rm --entrypoint sh bot -c 'ls backups'
+docker compose run --rm --entrypoint sh bot -c 'rm -f bot.db-wal bot.db-shm && cp backups/bot-YYYYMMDD-HHMMSS.db bot.db'
+docker compose start bot
+```
 
 ## Running locally
 
