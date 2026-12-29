@@ -16,6 +16,7 @@ tickets and birthdays. State lives in a single SQLite file.
 | Self-roles | `/rolepanel create\|add\|remove\|delete`: button or dropdown panels, optionally exclusive (one role per panel) |
 | Engagement | `/rank` `/leaderboard` `/xp` (XP per message with cooldown, level-up reward roles), starboard, `/giveaway start\|end\|reroll`, `/poll` (native polls) |
 | Utility | `/remind me\|list\|cancel`, `/ticket panel\|close\|add` (private threads + transcripts), `/birthday set\|remove\|upcoming` (announced at 09:00 server time) |
+| Requests | `/request` asks [Seerr](https://github.com/seerr-team/seerr) for a movie or show. Direct message only, and only for the users in `REQUEST_USER_IDS` |
 | Personal | `/timezone set\|show\|clear`: your timezone for typing dates in events and reminders |
 | Config | `/config view\|timezone\|modlog\|warn-escalation\|welcome\|autorole\|verify\|starboard\|leveling\|level-reward\|tickets\|birthdays\|dj\|dj-mode` |
 
@@ -68,8 +69,9 @@ commands register globally, which can take a while to show up.
 | Variable | Default | |
 |---|---|---|
 | `DISCORD_TOKEN` | required | Bot token |
-| `DEV_GUILD_ID` | | Register commands to one guild only |
+| `DEV_GUILD_ID` | | Register commands to one guild only (`/request` still registers globally, because it is used in DMs) |
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | | Enable Spotify links |
+| `SEERR_SOCKET` / `REQUEST_USER_IDS` | | Enable `/request`: Unix socket of a proxy that adds Seerr's API key, and the Discord user IDs allowed to use it |
 | `DB_PATH` | `bot.db` | SQLite file |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `YTDLP_PATH` / `FFMPEG_PATH` | `yt-dlp` / `ffmpeg` | Binary locations |

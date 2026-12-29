@@ -13,6 +13,7 @@ import (
 	"github.com/Y4dd/discord-bot/internal/modules/onboarding"
 	"github.com/Y4dd/discord-bot/internal/modules/polls"
 	"github.com/Y4dd/discord-bot/internal/modules/reminders"
+	"github.com/Y4dd/discord-bot/internal/modules/requests"
 	"github.com/Y4dd/discord-bot/internal/modules/roles"
 	"github.com/Y4dd/discord-bot/internal/modules/starboard"
 	"github.com/Y4dd/discord-bot/internal/modules/tickets"
@@ -33,5 +34,6 @@ func All(a *app.App) []app.Module {
 		reminders.New(a),
 		tickets.New(a),
 		birthdays.New(a),
+		requests.New(a),
 	}
 }

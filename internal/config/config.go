@@ -21,6 +21,10 @@ type Config struct {
 	SpotifyClientID     string
 	SpotifyClientSecret string
 
+	// SeerrSocket and RequestUserIDs turn on /request for those Discord users.
+	SeerrSocket    string
+	RequestUserIDs []snowflake.ID
+
 	YtDlpPath  string
 	FFmpegPath string
 }
@@ -31,6 +35,7 @@ func Load() (Config, error) {
 		DBPath:              getenv("DB_PATH", "bot.db"),
 		SpotifyClientID:     os.Getenv("SPOTIFY_CLIENT_ID"),
 		SpotifyClientSecret: os.Getenv("SPOTIFY_CLIENT_SECRET"),
+		SeerrSocket:         os.Getenv("SEERR_SOCKET"),
 		YtDlpPath:           getenv("YTDLP_PATH", "yt-dlp"),
 		FFmpegPath:          getenv("FFMPEG_PATH", "ffmpeg"),
 	}
@@ -43,6 +48,13 @@ func Load() (Config, error) {
 			return c, fmt.Errorf("invalid DEV_GUILD_ID: %w", err)
 		}
 		c.DevGuildID = id
+	}
+	for _, v := range strings.Fields(strings.ReplaceAll(os.Getenv("REQUEST_USER_IDS"), ",", " ")) {
+		id, err := snowflake.Parse(v)
+		if err != nil {
+			return c, fmt.Errorf("invalid REQUEST_USER_IDS: %w", err)
+		}
+		c.RequestUserIDs = append(c.RequestUserIDs, id)
 	}
 	switch strings.ToLower(getenv("LOG_LEVEL", "info")) {
 	case "debug":

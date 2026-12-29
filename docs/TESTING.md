@@ -337,6 +337,15 @@ at most once per local day, so do 14.2 and 14.3 within the same hour.
 
 ---
 
+## 14b. Requests (needs Seerr, see README)
+
+- [ ] 14b.1 `/request` isn't offered in a server channel, only in a DM with the bot.
+- [ ] 14b.2 Type a title with a space and punctuation → matching movies and shows. Pick one → "Requested", and it appears in Seerr as the limited user.
+- [ ] 14b.3 Request it again → "already requested". Submit text without picking from the list → "Pick a title from the list".
+- [ ] 14b.4 From an account not in `REQUEST_USER_IDS` → no suggestions, and "You aren't allowed to request titles."
+
+---
+
 ## 15. Robustness
 
 - [ ] 15.1 Remove the bot's **Manage Roles** permission, then click a role-panel button → a clear error, not a silent failure. Restore it.

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 	_ "time/tzdata" // embed timezone data so event timezones work in minimal containers
@@ -69,9 +70,15 @@ func run() error {
 	router.Error(app.ErrorHandler(logger))
 	router.DefaultContext(func() context.Context { return ctx })
 
-	var commands []discord.ApplicationCommandCreate
+	var commands, dmCommands []discord.ApplicationCommandCreate
 	for _, m := range mods {
-		commands = append(commands, m.Commands()...)
+		for _, c := range m.Commands() {
+			if sc, ok := c.(discord.SlashCommandCreate); ok && cfg.DevGuildID != 0 && slices.Equal(sc.Contexts, app.DMOnly) {
+				dmCommands = append(dmCommands, c)
+				continue
+			}
+			commands = append(commands, c)
+		}
 		m.Register(router)
 		if jm, ok := m.(app.JobModule); ok {
 			for typ, h := range jm.Jobs() {
@@ -122,7 +129,14 @@ func run() error {
 	if err := handler.SyncCommands(client, commands, guildIDs); err != nil {
 		return fmt.Errorf("sync commands: %w", err)
 	}
-	logger.Info("synced commands", slog.Int("count", len(commands)), slog.Bool("dev_guild", cfg.DevGuildID != 0))
+	// Commands registered to one guild never show up in DMs. Add these one by one, because a
+	// global sync would delete every other global command.
+	for _, c := range dmCommands {
+		if _, err := client.Rest.CreateGlobalCommand(client.ApplicationID, c); err != nil {
+			return fmt.Errorf("register /%s: %w", c.CommandName(), err)
+		}
+	}
+	logger.Info("synced commands", slog.Int("count", len(commands)+len(dmCommands)), slog.Bool("dev_guild", cfg.DevGuildID != 0))
 
 	if err := client.OpenGateway(ctx); err != nil {
 		return fmt.Errorf("open gateway: %w", err)
