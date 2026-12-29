@@ -23,11 +23,12 @@ func TestIntegrationResolve(t *testing.T) {
 	ctx := context.Background()
 	for _, in := range []string{
 		"https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+		"https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&start_radio=1",
 		"https://soundcloud.com/forss/flickermood",
 		"rick astley never gonna give you up",
 	} {
-		tracks, _, err := m.resolver.Resolve(ctx, in, 1)
-		if err != nil || len(tracks) == 0 {
+		tracks, _, err := m.resolver.Resolve(ctx, in, false, 1)
+		if err != nil || len(tracks) != 1 {
 			t.Errorf("Resolve(%q) = %v, %v", in, tracks, err)
 			continue
 		}

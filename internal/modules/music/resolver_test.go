@@ -1,6 +1,11 @@
 package music
 
-import "testing"
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestClassify(t *testing.T) {
 	cases := []struct {
@@ -41,6 +46,30 @@ func TestParsePosition(t *testing.T) {
 	for _, bad := range []string{"", "abc", "1:99", "-5", "1:2:3:4"} {
 		if _, err := parsePosition(bad); err == nil {
 			t.Errorf("parsePosition(%q) expected error", bad)
+		}
+	}
+}
+
+func TestResolveVideoInPlaylist(t *testing.T) {
+	// Stand-in for yt-dlp: a link naming both a video and a playlist follows the playlist flag.
+	fake := filepath.Join(t.TempDir(), "yt-dlp")
+	script := `#!/bin/sh
+case " $* " in
+*" --no-playlist "*) echo '{"title":"A","webpage_url":"https://youtu.be/a"}' ;;
+*) echo '{"_type":"playlist","entries":[{"title":"A","url":"https://youtu.be/a"},{"title":"B","url":"https://youtu.be/b"}]}' ;;
+esac
+`
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := NewResolver(fake, "", "")
+	for _, c := range []struct {
+		full bool
+		want int
+	}{{false, 1}, {true, 2}} {
+		tracks, isList, err := r.Resolve(context.Background(), "https://www.youtube.com/watch?v=a&list=RDa", c.full, 1)
+		if err != nil || len(tracks) != c.want || isList != c.full {
+			t.Errorf("fullPlaylist=%v: got %d tracks, playlist=%v, err=%v; want %d tracks", c.full, len(tracks), isList, err, c.want)
 		}
 	}
 }

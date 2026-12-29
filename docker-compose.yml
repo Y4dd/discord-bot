@@ -5,6 +5,13 @@ services:
     env_file: .env
     volumes:
       - bot-data:/data
+    ports: # dashboard; only reachable from this machine unless WEB_BIND says otherwise
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:8080"
+    logging: # cap logs at ~30 MB so they can't fill the disk
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   bot-data:

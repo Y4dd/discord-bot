@@ -110,3 +110,43 @@ func TestPlaylistSizeLimit(t *testing.T) {
 		t.Fatal("full playlist should reject more tracks")
 	}
 }
+
+func TestPlaylistMove(t *testing.T) {
+	ctx := context.Background()
+	conn, err := db.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	s := &PlaylistStore{db: conn}
+	p, err := s.Create(ctx, ScopeUser, 1, "P", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Append(ctx, p.ID, []Track{{Title: "A"}, {Title: "B"}, {Title: "C"}, {Title: "D"}}, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		from, to int
+		want     string
+	}{{1, 3, "BCAD"}, {4, 1, "DBCA"}, {2, 99, "DCAB"}, {2, 2, "DCAB"}} {
+		tracks, _ := s.Tracks(ctx, p.ID)
+		if err := s.Move(ctx, p.ID, tracks[c.from-1].ID, c.to); err != nil {
+			t.Fatal(err)
+		}
+		tracks, _ = s.Tracks(ctx, p.ID)
+		got := ""
+		for i, tr := range tracks {
+			got += tr.Title
+			if pos, _ := s.PositionOf(ctx, p.ID, tr.ID); pos != i+1 {
+				t.Errorf("%s is at %d, want %d", tr.Title, pos, i+1)
+			}
+		}
+		if got != c.want {
+			t.Errorf("move %d→%d: %s, want %s", c.from, c.to, got, c.want)
+		}
+	}
+	if err := s.Move(ctx, p.ID, 9999, 1); err == nil {
+		t.Error("moving a missing track should fail")
+	}
+}

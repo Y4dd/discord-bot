@@ -35,6 +35,7 @@ COPY --from=build /out/bot /usr/local/bin/bot
 RUN useradd --system --create-home --home-dir /data bot
 USER bot
 WORKDIR /data
-ENV DB_PATH=/data/bot.db
+ENV DB_PATH=/data/bot.db WEB_ADDR=:8080
+EXPOSE 8080
 VOLUME ["/data"]
 ENTRYPOINT ["/usr/local/bin/bot"]

@@ -27,6 +27,9 @@ func ValidTimezone(tz string) bool {
 	return tz != "" && err == nil
 }
 
+// Timezones lists every canonical timezone, for pickers.
+func Timezones() []string { return append([]string{"UTC"}, allTimezones...) }
+
 // TimezoneChoices returns autocomplete suggestions for a partially typed timezone or city.
 // Popular zones are suggested first; any valid IANA name typed exactly is accepted too.
 func TimezoneChoices(input string) []discord.AutocompleteChoice {

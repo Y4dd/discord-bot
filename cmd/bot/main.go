@@ -17,7 +17,6 @@ import (
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/disgo/handler"
-	"github.com/disgoorg/disgo/handler/middleware"
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/Y4dd/discord-bot/internal/app"
@@ -26,8 +25,10 @@ import (
 	"github.com/Y4dd/discord-bot/internal/db"
 	"github.com/Y4dd/discord-bot/internal/guildcfg"
 	"github.com/Y4dd/discord-bot/internal/modules"
+	"github.com/Y4dd/discord-bot/internal/modules/music"
 	"github.com/Y4dd/discord-bot/internal/scheduler"
 	"github.com/Y4dd/discord-bot/internal/usercfg"
+	"github.com/Y4dd/discord-bot/internal/web"
 )
 
 func main() {
@@ -64,10 +65,7 @@ func run() error {
 	}
 	mods := modules.All(a)
 
-	router := handler.New()
-	// Handlers run in a goroutine, so router.Error would never see their errors.
-	router.Use(middleware.GoErr(app.ErrorHandler(logger)))
-	router.DefaultContext(func() context.Context { return ctx })
+	router := app.NewRouter(ctx, logger)
 
 	var commands []discord.ApplicationCommandCreate
 	for _, m := range mods {
@@ -135,6 +133,13 @@ func run() error {
 		}
 	}
 	go a.Scheduler.Run(ctx)
+	go db.RunBackups(ctx, conn, cfg.DBPath, logger)
+
+	if cfg.WebEnabled() {
+		startWeb(ctx, a, mods)
+	} else {
+		logger.Info("dashboard is off: set DISCORD_CLIENT_SECRET to enable it")
+	}
 
 	logger.Info("bot is running, press Ctrl-C to stop")
 	<-ctx.Done()
@@ -143,4 +148,17 @@ func run() error {
 	defer cancel()
 	client.Close(shutdownCtx)
 	return nil
+}
+
+// startWeb serves the dashboard in the background. If it fails, the bot itself keeps running.
+func startWeb(ctx context.Context, a *app.App, mods []app.Module) {
+	for _, m := range mods {
+		if mm, ok := m.(*music.Module); ok {
+			go func() {
+				if err := web.New(a, mm).Run(ctx); err != nil {
+					a.Logger.Error("dashboard stopped", slog.Any("err", err))
+				}
+			}()
+		}
+	}
 }
