@@ -3,6 +3,7 @@ package modules
 
 import (
 	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/discord-bot/internal/modules/ai"
 	"github.com/Y4dd/discord-bot/internal/modules/birthdays"
 	"github.com/Y4dd/discord-bot/internal/modules/core"
 	"github.com/Y4dd/discord-bot/internal/modules/events"
@@ -33,5 +34,6 @@ func All(a *app.App) []app.Module {
 		reminders.New(a),
 		tickets.New(a),
 		birthdays.New(a),
+		ai.New(a),
 	}
 }

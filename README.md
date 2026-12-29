@@ -16,6 +16,7 @@ tickets and birthdays. State lives in a single SQLite file.
 | Self-roles | `/rolepanel create\|add\|remove\|delete`: button or dropdown panels, optionally exclusive (one role per panel) |
 | Engagement | `/rank` `/leaderboard` `/xp` (XP per message with cooldown, level-up reward roles), starboard, `/giveaway start\|end\|reroll`, `/poll` (native polls) |
 | Utility | `/remind me\|list\|cancel`, `/ticket panel\|close\|add` (private threads + transcripts), `/birthday set\|remove\|upcoming` (announced at 09:00 server time) |
+| AI | `/ask`, `/summarize` (up to 100 recent messages in the current channel). Answered by your own Ollama server. Replies are private, and the bot stores no prompts or replies. Tell your members before you turn this on, because `/summarize` sends their messages to that server. |
 | Personal | `/timezone set\|show\|clear`: your timezone for typing dates in events and reminders |
 | Config | `/config view\|timezone\|modlog\|warn-escalation\|welcome\|autorole\|verify\|starboard\|leveling\|level-reward\|tickets\|birthdays\|dj\|dj-mode` |
 
@@ -70,6 +71,8 @@ commands register globally, which can take a while to show up.
 | `DISCORD_TOKEN` | required | Bot token |
 | `DEV_GUILD_ID` | | Register commands to one guild only |
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | | Enable Spotify links |
+| `OLLAMA_SOCKET` | | Unix socket of an Ollama server. Enables `/ask` and `/summarize` |
+| `OLLAMA_MODEL` | `qwen3:4b-instruct` | Pick a model that doesn't think out loud |
 | `DB_PATH` | `bot.db` | SQLite file |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `YTDLP_PATH` / `FFMPEG_PATH` | `yt-dlp` / `ffmpeg` | Binary locations |

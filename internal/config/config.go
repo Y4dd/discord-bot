@@ -23,6 +23,10 @@ type Config struct {
 
 	YtDlpPath  string
 	FFmpegPath string
+
+	// OllamaSocket is the Unix socket of an Ollama server. Empty turns the AI commands off.
+	OllamaSocket string
+	OllamaModel  string
 }
 
 func Load() (Config, error) {
@@ -33,6 +37,8 @@ func Load() (Config, error) {
 		SpotifyClientSecret: os.Getenv("SPOTIFY_CLIENT_SECRET"),
 		YtDlpPath:           getenv("YTDLP_PATH", "yt-dlp"),
 		FFmpegPath:          getenv("FFMPEG_PATH", "ffmpeg"),
+		OllamaSocket:        os.Getenv("OLLAMA_SOCKET"),
+		OllamaModel:         getenv("OLLAMA_MODEL", "qwen3:4b-instruct"),
 	}
 	if c.DiscordToken == "" {
 		return c, errors.New("DISCORD_TOKEN is required")
