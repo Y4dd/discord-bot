@@ -42,7 +42,8 @@ func (m *Module) playlistCommand() discord.SlashCommandCreate {
 					discord.ApplicationCommandOptionBool{Name: "next", Description: "Put it at the front of the queue"}}},
 			discord.ApplicationCommandOptionSubCommand{Name: "add", Description: "Add a song, search result, or a whole playlist/album URL",
 				Options: []discord.ApplicationCommandOption{playlistOpt("Playlist to add to"),
-					discord.ApplicationCommandOptionString{Name: "query", Description: "URL or search terms (playlist/album URLs import every track)", Required: true, MaxLength: app.Ptr(500)}}},
+					discord.ApplicationCommandOptionString{Name: "query", Description: "URL or search terms (playlist/album URLs import every track)", Required: true, MaxLength: app.Ptr(500)},
+					fullPlaylistOpt}},
 			discord.ApplicationCommandOptionSubCommand{Name: "add-current", Description: "Add the song that's playing now",
 				Options: []discord.ApplicationCommandOption{playlistOpt("Playlist to add to")}},
 			discord.ApplicationCommandOptionSubCommand{Name: "save-queue", Description: "Save the current queue (incl. now playing) to a playlist",
@@ -151,15 +152,7 @@ func (m *Module) editable(e *handler.CommandEvent, d discord.SlashCommandInterac
 // ---- commands ----
 
 func (m *Module) plCreate(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
-	guildID, user := *e.GuildID(), e.User()
-	scope, owner := ScopeUser, user.ID
-	if d.String("scope") == ScopeGuild {
-		if err := m.canEditServerPlaylists(e.Ctx, guildID, e.Member()); err != nil {
-			return err
-		}
-		scope, owner = ScopeGuild, guildID
-	}
-	p, err := m.playlists.Create(e.Ctx, scope, owner, d.String("name"), user.ID)
+	p, err := m.CreatePlaylist(e.Ctx, *e.GuildID(), e.Member(), d.String("scope"), d.String("name"))
 	if err != nil {
 		return err
 	}
@@ -230,40 +223,24 @@ func (m *Module) plShow(d discord.SlashCommandInteractionData, e *handler.Comman
 
 func (m *Module) plPlay(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	guildID := *e.GuildID()
-	if err := m.checkDJ(e.Ctx, guildID, e.Member()); err != nil {
+	channelID, err := m.StartableChannel(e.Ctx, guildID, e.Member())
+	if err != nil {
 		return err
-	}
-	channelID, ok := m.userChannel(guildID, e.User().ID)
-	if !ok {
-		return app.Errorf("Join a voice channel first.")
 	}
 	p, err := m.findPlaylist(e.Ctx, guildID, e.User().ID, d.String("playlist"))
 	if err != nil {
 		return err
 	}
-	saved, err := m.playlists.Tracks(e.Ctx, p.ID)
-	if err != nil {
-		return err
-	}
-	if len(saved) == 0 {
-		return app.Errorf("**%s** is empty.", p.Label())
-	}
 	if err := e.DeferCreateMessage(true); err != nil {
 		return err
 	}
-	player, err := m.join(e.Ctx, guildID, channelID, e.Channel().ID())
+	res, err := m.PlayPlaylist(e.Ctx, PlayRequest{
+		GuildID: guildID, VoiceChannel: channelID, TextChannel: e.Channel().ID(), Member: e.Member(), Next: d.Bool("next"),
+	}, p)
 	if err != nil {
 		return err
 	}
-	tracks := make([]*Track, len(saved))
-	for i := range saved {
-		saved[i].Requester = e.User().ID
-		tracks[i] = &saved[i]
-	}
-	if _, err := player.Enqueue(tracks, d.Bool("next")); err != nil {
-		return err
-	}
-	msg := fmt.Sprintf("📃 Queued **%d tracks** from **%s**.", len(tracks), p.Label())
+	msg := fmt.Sprintf("📃 Queued **%d tracks** from **%s**.", len(res.Tracks), p.Label())
 	_, err = e.UpdateInteractionResponse(discord.MessageUpdate{Content: &msg})
 	return err
 }
@@ -276,7 +253,7 @@ func (m *Module) plAdd(d discord.SlashCommandInteractionData, e *handler.Command
 	if err := e.DeferCreateMessage(true); err != nil {
 		return err
 	}
-	resolved, isList, err := m.resolver.Resolve(e.Ctx, d.String("query"), e.User().ID)
+	resolved, isList, err := m.resolver.Resolve(e.Ctx, d.String("query"), d.Bool(fullPlaylistOpt.Name), e.User().ID)
 	if err != nil {
 		return app.Errorf("Couldn't load that: %s", err.Error())
 	}
@@ -340,14 +317,7 @@ func (m *Module) plSaveQueue(d discord.SlashCommandInteractionData, e *handler.C
 	}
 	if err != nil {
 		// Not an existing playlist: create it under the chosen scope.
-		scope, owner := ScopeUser, user.ID
-		if d.String("scope") == ScopeGuild {
-			if err := m.canEditServerPlaylists(e.Ctx, guildID, e.Member()); err != nil {
-				return err
-			}
-			scope, owner = ScopeGuild, guildID
-		}
-		if p, err = m.playlists.Create(e.Ctx, scope, owner, ref, user.ID); err != nil {
+		if p, err = m.CreatePlaylist(e.Ctx, guildID, e.Member(), d.String("scope"), ref); err != nil {
 			return err
 		}
 		created = true

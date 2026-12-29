@@ -137,7 +137,7 @@ func (s *PlaylistStore) Visible(ctx context.Context, userID, guildID snowflake.I
 
 func (s *PlaylistStore) Tracks(ctx context.Context, id int64) ([]Track, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT title, url, playable, duration_s, source, added_by FROM playlist_tracks WHERE playlist_id = ? ORDER BY position`, id)
+		`SELECT id, title, url, playable, duration_s, source, added_by FROM playlist_tracks WHERE playlist_id = ? ORDER BY position`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +147,7 @@ func (s *PlaylistStore) Tracks(ctx context.Context, id int64) ([]Track, error) {
 		var t Track
 		var dur, by int64
 		var src string
-		if err := rows.Scan(&t.Title, &t.URL, &t.Playable, &dur, &src, &by); err != nil {
+		if err := rows.Scan(&t.ID, &t.Title, &t.URL, &t.Playable, &dur, &src, &by); err != nil {
 			return nil, err
 		}
 		t.Duration, t.Source, t.Requester = time.Duration(dur)*time.Second, Source(src), snowflake.ID(by)
@@ -208,6 +208,42 @@ func (s *PlaylistStore) RemoveAt(ctx context.Context, id int64, pos int) (string
 		return "", err
 	}
 	return title, tx.Commit()
+}
+
+// PositionOf returns the current 1-based position of a track row.
+func (s *PlaylistStore) PositionOf(ctx context.Context, id int64, trackID uint64) (int, error) {
+	var pos int
+	err := s.db.QueryRowContext(ctx, `SELECT position FROM playlist_tracks WHERE playlist_id = ? AND id = ?`, id, int64(trackID)).Scan(&pos)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, app.Errorf("That track is no longer in the playlist.")
+	}
+	return pos, err
+}
+
+// Move puts a track at 1-based position to, shifting the ones in between. Past the end means last.
+func (s *PlaylistStore) Move(ctx context.Context, id int64, trackID uint64, to int) error {
+	from, err := s.PositionOf(ctx, id, trackID)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?`, id).Scan(&count); err != nil {
+		return err
+	}
+	to = min(max(to, 1), count)
+	if _, err := tx.ExecContext(ctx, `UPDATE playlist_tracks SET position = CASE
+			WHEN position = ?1 THEN ?2
+			WHEN ?1 < ?2 THEN position - 1
+			ELSE position + 1 END
+		WHERE playlist_id = ?3 AND position BETWEEN MIN(?1, ?2) AND MAX(?1, ?2)`, from, to, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *PlaylistStore) Rename(ctx context.Context, p *Playlist, name string) error {
