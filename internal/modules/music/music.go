@@ -54,7 +54,8 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 		m.playlistCommand(),
 		guildCmd("play", "Play a song or playlist from YouTube, SoundCloud or Spotify, or search YouTube",
 			discord.ApplicationCommandOptionString{Name: "query", Description: "URL or search terms", Required: true, MaxLength: app.Ptr(500)},
-			discord.ApplicationCommandOptionBool{Name: "next", Description: "Add to the front of the queue"}),
+			discord.ApplicationCommandOptionBool{Name: "next", Description: "Add to the front of the queue"},
+			fullPlaylistOpt),
 		guildCmd("skip", "Skip the current track"),
 		guildCmd("pause", "Pause playback"),
 		guildCmd("resume", "Resume playback"),
@@ -210,6 +211,11 @@ func (m *Module) userChannel(guildID, userID snowflake.ID) (snowflake.ID, bool) 
 
 // ---- commands ----
 
+// fullPlaylistOpt opts in to loading everything when a video link also carries a playlist or mix.
+var fullPlaylistOpt = discord.ApplicationCommandOptionBool{
+	Name: "full-playlist", Description: "If a video link is part of a playlist or mix, add all of it (default: just the video)",
+}
+
 func (m *Module) play(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	guildID := *e.GuildID()
 	if err := m.checkDJ(e.Ctx, guildID, e.Member()); err != nil {
@@ -222,7 +228,7 @@ func (m *Module) play(d discord.SlashCommandInteractionData, e *handler.CommandE
 	if err := e.DeferCreateMessage(true); err != nil {
 		return err
 	}
-	resolved, isPlaylist, err := m.resolver.Resolve(e.Ctx, d.String("query"), e.User().ID)
+	resolved, isPlaylist, err := m.resolver.Resolve(e.Ctx, d.String("query"), d.Bool(fullPlaylistOpt.Name), e.User().ID)
 	if err != nil {
 		return app.Errorf("%s", capitalize(err.Error()))
 	}

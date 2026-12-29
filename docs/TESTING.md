@@ -179,6 +179,7 @@ Leave it on **Everyone** for the rest of this section so the member can help tes
 - [ ] 5.4 `/play query:<SoundCloud link>` → queued.
 - [ ] 5.5 `/play query:daft punk around the world` (plain text) → finds and queues a YouTube result.
 - [ ] 5.6 `/play query:<YouTube playlist link>` → "Queued N tracks".
+- [ ] 5.6a `/play query:<video link containing &list=…>` → only that video. Same link with `full-playlist:True` → "Queued N tracks".
 - [ ] 5.7 Spotify (only if configured): a track link → queued and plays the matching song from YouTube. An album/playlist link → many tracks.
   Without credentials → a clear "Spotify links need …" error.
 - [ ] 5.8 `/queue` → now playing with progress bar, then numbered entries. `/queue page:2` works for long queues.

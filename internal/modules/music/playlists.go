@@ -42,7 +42,8 @@ func (m *Module) playlistCommand() discord.SlashCommandCreate {
 					discord.ApplicationCommandOptionBool{Name: "next", Description: "Put it at the front of the queue"}}},
 			discord.ApplicationCommandOptionSubCommand{Name: "add", Description: "Add a song, search result, or a whole playlist/album URL",
 				Options: []discord.ApplicationCommandOption{playlistOpt("Playlist to add to"),
-					discord.ApplicationCommandOptionString{Name: "query", Description: "URL or search terms (playlist/album URLs import every track)", Required: true, MaxLength: app.Ptr(500)}}},
+					discord.ApplicationCommandOptionString{Name: "query", Description: "URL or search terms (playlist/album URLs import every track)", Required: true, MaxLength: app.Ptr(500)},
+					fullPlaylistOpt}},
 			discord.ApplicationCommandOptionSubCommand{Name: "add-current", Description: "Add the song that's playing now",
 				Options: []discord.ApplicationCommandOption{playlistOpt("Playlist to add to")}},
 			discord.ApplicationCommandOptionSubCommand{Name: "save-queue", Description: "Save the current queue (incl. now playing) to a playlist",
@@ -276,7 +277,7 @@ func (m *Module) plAdd(d discord.SlashCommandInteractionData, e *handler.Command
 	if err := e.DeferCreateMessage(true); err != nil {
 		return err
 	}
-	resolved, isList, err := m.resolver.Resolve(e.Ctx, d.String("query"), e.User().ID)
+	resolved, isList, err := m.resolver.Resolve(e.Ctx, d.String("query"), d.Bool(fullPlaylistOpt.Name), e.User().ID)
 	if err != nil {
 		return app.Errorf("Couldn't load that: %s", err.Error())
 	}

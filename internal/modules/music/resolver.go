@@ -97,7 +97,9 @@ func NewResolver(ytdlp, spotifyID, spotifySecret string) *Resolver {
 }
 
 // Resolve turns user input into one or more tracks. The bool reports whether it was a playlist/album.
-func (r *Resolver) Resolve(ctx context.Context, input string, requester snowflake.ID) ([]Track, bool, error) {
+// A link to a video inside a playlist or mix (watch?v=…&list=…) gives only that video unless
+// fullPlaylist is set. Links to a playlist itself always give every track.
+func (r *Resolver) Resolve(ctx context.Context, input string, fullPlaylist bool, requester snowflake.ID) ([]Track, bool, error) {
 	input = strings.TrimSpace(input)
 	c := Classify(input)
 	var (
@@ -109,7 +111,7 @@ func (r *Resolver) Resolve(ctx context.Context, input string, requester snowflak
 	case SourceSpotify:
 		tracks, playlist, err = r.resolveSpotify(ctx, c)
 	case SourceSearch:
-		tracks, err = r.ytdlpInfo(ctx, "ytsearch1:"+input, SourceSearch)
+		tracks, err = r.ytdlpInfo(ctx, "ytsearch1:"+input, SourceSearch, false)
 		if err == nil && len(tracks) == 0 {
 			err = errors.New("no results")
 		}
@@ -117,7 +119,7 @@ func (r *Resolver) Resolve(ctx context.Context, input string, requester snowflak
 			tracks = tracks[:1]
 		}
 	default:
-		tracks, err = r.ytdlpInfo(ctx, input, c.Source)
+		tracks, err = r.ytdlpInfo(ctx, input, c.Source, fullPlaylist)
 		playlist = len(tracks) > 1
 	}
 	if err != nil {
@@ -140,10 +142,14 @@ type ytdlpEntry struct {
 	Entries    []ytdlpEntry `json:"entries"`
 }
 
-func (r *Resolver) ytdlpInfo(ctx context.Context, target string, src Source) ([]Track, error) {
+func (r *Resolver) ytdlpInfo(ctx context.Context, target string, src Source, fullPlaylist bool) ([]Track, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, r.ytdlp, "-J", "--flat-playlist", "--no-warnings",
+	playlistFlag := "--no-playlist" // only affects links that name both a video and a playlist
+	if fullPlaylist {
+		playlistFlag = "--yes-playlist"
+	}
+	cmd := exec.CommandContext(ctx, r.ytdlp, "-J", "--flat-playlist", playlistFlag, "--no-warnings",
 		"--playlist-end", fmt.Sprint(maxPlaylistTracks), "--", target)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
