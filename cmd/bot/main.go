@@ -65,8 +65,8 @@ func run() error {
 	mods := modules.All(a)
 
 	router := handler.New()
-	router.Use(middleware.Go)
-	router.Error(app.ErrorHandler(logger))
+	// Handlers run in a goroutine, so router.Error would never see their errors.
+	router.Use(middleware.GoErr(app.ErrorHandler(logger)))
 	router.DefaultContext(func() context.Context { return ctx })
 
 	var commands []discord.ApplicationCommandCreate
