@@ -34,6 +34,7 @@ const (
 // a page URL, or "ytsearch1:<query>" for search/Spotify tracks (resolved lazily so
 // a 100-track Spotify playlist doesn't trigger 100 searches up front).
 type Track struct {
+	ID        uint64 // set while queued (unique per entry), or the row ID when read from a playlist
 	Title     string
 	URL       string // link shown to users
 	Playable  string

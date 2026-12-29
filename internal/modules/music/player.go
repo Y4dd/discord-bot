@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/disgoorg/disgo/discord"
@@ -33,6 +34,9 @@ const (
 	frameLength  = 20 * time.Millisecond
 	maxQueue     = 500
 )
+
+// nextTrackID numbers queue entries, so the same song queued twice can be told apart.
+var nextTrackID atomic.Uint64
 
 // Player is a guild's music session. It implements voice.OpusFrameProvider: the voice
 // connection pulls a frame every 20ms, and the player hands out frames from the current stream.
@@ -173,7 +177,7 @@ func (p *Player) play(t *Track, seek time.Duration) {
 	}
 
 	// Download/decoding failures surface asynchronously through onStreamEnd.
-	s, err := p.m.startStream(p.ctx, t.Playable, seek, volume)
+	s, err := p.m.openStream(p.ctx, t.Playable, seek, volume)
 	if err != nil {
 		p.mu.Lock()
 		p.loading = false
@@ -207,6 +211,9 @@ func (p *Player) Enqueue(tracks []*Track, playNext bool) (int, error) {
 	if len(p.queue)+len(tracks) > maxQueue {
 		p.mu.Unlock()
 		return 0, app.Errorf("The queue is limited to %d tracks.", maxQueue)
+	}
+	for _, t := range tracks {
+		t.ID = nextTrackID.Add(1)
 	}
 	pos := len(p.queue) + 1
 	if playNext {
@@ -292,18 +299,6 @@ func (p *Player) Shuffle() int {
 	defer p.mu.Unlock()
 	rand.Shuffle(len(p.queue), func(i, j int) { p.queue[i], p.queue[j] = p.queue[j], p.queue[i] })
 	return len(p.queue)
-}
-
-// Remove removes the track at 1-based position i.
-func (p *Player) Remove(i int) (*Track, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if i < 1 || i > len(p.queue) {
-		return nil, app.Errorf("There's no track at position %d.", i)
-	}
-	t := p.queue[i-1]
-	p.queue = append(p.queue[:i-1], p.queue[i:]...)
-	return t, nil
 }
 
 type Snapshot struct {

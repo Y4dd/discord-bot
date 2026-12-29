@@ -15,6 +15,7 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/disgo/handler"
+	"github.com/disgoorg/disgo/voice"
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/Y4dd/discord-bot/internal/app"
@@ -31,16 +32,23 @@ type Module struct {
 	mu      sync.Mutex
 	players map[snowflake.ID]*Player
 	joining map[snowflake.ID]bool
+
+	// Replaceable so tests and the dashboard preview can run without Discord voice or yt-dlp.
+	newConn    func(guildID snowflake.ID) voice.Conn
+	openStream func(ctx context.Context, source string, seek time.Duration, volume int) (*audioStream, error)
 }
 
 func New(a *app.App) *Module {
-	return &Module{
+	m := &Module{
 		app:       a,
 		resolver:  NewResolver(a.Config.YtDlpPath, a.Config.SpotifyClientID, a.Config.SpotifyClientSecret),
 		playlists: &PlaylistStore{db: a.DB},
 		players:   map[snowflake.ID]*Player{},
 		joining:   map[snowflake.ID]bool{},
 	}
+	m.newConn = func(guildID snowflake.ID) voice.Conn { return a.Client.VoiceManager.CreateConn(guildID) }
+	m.openStream = m.startStream
+	return m
 }
 
 func (m *Module) Name() string { return "music" }
@@ -50,7 +58,7 @@ func guildCmd(name, desc string, opts ...discord.ApplicationCommandOption) disco
 }
 
 func (m *Module) Commands() []discord.ApplicationCommandCreate {
-	return []discord.ApplicationCommandCreate{
+	return append(m.queueCommands(),
 		m.playlistCommand(),
 		guildCmd("play", "Play a song or playlist from YouTube, SoundCloud or Spotify, or search YouTube",
 			discord.ApplicationCommandOptionString{Name: "query", Description: "URL or search terms", Required: true, MaxLength: app.Ptr(500)},
@@ -70,11 +78,9 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 				{Name: "Off", Value: "off"}, {Name: "Current track", Value: "track"}, {Name: "Whole queue", Value: "queue"},
 			}}),
 		guildCmd("shuffle", "Shuffle the queue"),
-		guildCmd("remove", "Remove a track from the queue",
-			discord.ApplicationCommandOptionInt{Name: "position", Description: "Queue position", Required: true, MinValue: app.Ptr(1)}),
 		guildCmd("volume", "Set the volume",
 			discord.ApplicationCommandOptionInt{Name: "percent", Description: "0-200", Required: true, MinValue: app.Ptr(0), MaxValue: app.Ptr(200)}),
-	}
+	)
 }
 
 func (m *Module) Register(r handler.Router) {
@@ -88,9 +94,9 @@ func (m *Module) Register(r handler.Router) {
 	r.SlashCommand("/seek", m.control(m.seek))
 	r.SlashCommand("/loop", m.control(m.loop))
 	r.SlashCommand("/shuffle", m.control(m.shuffle))
-	r.SlashCommand("/remove", m.control(m.remove))
 	r.SlashCommand("/volume", m.control(m.volume))
 	r.ButtonComponent("/music/{action}", m.button)
+	m.registerQueue(r)
 	m.registerPlaylists(r)
 }
 
@@ -124,9 +130,11 @@ func (m *Module) join(ctx context.Context, guildID, channelID, textChannel snowf
 		if cur := p.Channel(); cur != channelID {
 			return nil, app.Errorf("I'm already playing in %s. Join that channel instead.", discord.ChannelMention(cur))
 		}
-		p.mu.Lock()
-		p.textChannel = textChannel
-		p.mu.Unlock()
+		if textChannel != 0 { // the dashboard has none: keep posting where the session started
+			p.mu.Lock()
+			p.textChannel = textChannel
+			p.mu.Unlock()
+		}
 		return p, nil
 	}
 	if m.joining[guildID] {
@@ -150,7 +158,7 @@ func (m *Module) join(ctx context.Context, guildID, channelID, textChannel snowf
 		}
 	}
 
-	conn := m.app.Client.VoiceManager.CreateConn(guildID)
+	conn := m.newConn(guildID)
 	openCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if err := conn.Open(openCtx, channelID, false, true); err != nil {
@@ -218,44 +226,23 @@ var fullPlaylistOpt = discord.ApplicationCommandOptionBool{
 
 func (m *Module) play(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	guildID := *e.GuildID()
-	if err := m.checkDJ(e.Ctx, guildID, e.Member()); err != nil {
+	channelID, err := m.StartableChannel(e.Ctx, guildID, e.Member())
+	if err != nil {
 		return err
-	}
-	channelID, ok := m.userChannel(guildID, e.User().ID)
-	if !ok {
-		return app.Errorf("Join a voice channel first.")
 	}
 	if err := e.DeferCreateMessage(true); err != nil {
 		return err
 	}
-	resolved, isPlaylist, err := m.resolver.Resolve(e.Ctx, d.String("query"), d.Bool(fullPlaylistOpt.Name), e.User().ID)
-	if err != nil {
-		return app.Errorf("%s", capitalize(err.Error()))
-	}
-	if len(resolved) == 0 {
-		return app.Errorf("Nothing playable found.")
-	}
-	p, err := m.join(e.Ctx, guildID, channelID, e.Channel().ID())
+	res, err := m.PlayQuery(e.Ctx, PlayRequest{
+		GuildID: guildID, VoiceChannel: channelID, TextChannel: e.Channel().ID(), Member: e.Member(), Next: d.Bool("next"),
+	}, d.String("query"), d.Bool(fullPlaylistOpt.Name))
 	if err != nil {
 		return err
 	}
-	tracks := make([]*Track, len(resolved))
-	for i := range resolved {
-		tracks[i] = &resolved[i]
-	}
-	pos, err := p.Enqueue(tracks, d.Bool("next"))
-	if err != nil {
-		return err
-	}
-	switch {
-	case isPlaylist:
-		p.Note(fmt.Sprintf("📃 %s queued %d tracks", e.User().EffectiveName(), len(tracks)))
-	case pos > 0:
-		p.Note("➕ " + e.User().EffectiveName() + " queued " + tracks[0].Title)
-	}
+	tracks, pos := res.Tracks, res.Position
 	var msg string
 	switch {
-	case isPlaylist:
+	case res.IsPlaylist:
 		msg = fmt.Sprintf("📃 Queued **%d tracks**.", len(tracks))
 	case pos == 0:
 		msg = fmt.Sprintf("▶️ Starting %s", trackLink(tracks[0]))
@@ -353,8 +340,7 @@ func (m *Module) pause(paused bool) controlFunc {
 }
 
 func (m *Module) stop(p *Player, _ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
-	p.say("⏹ %s stopped the music.", e.User().EffectiveName())
-	m.destroy(*e.GuildID())
+	m.Stop(p.guildID, e.User().EffectiveName())
 	return done(e, "⏹ Stopped and left the channel.")
 }
 
@@ -383,15 +369,6 @@ func (m *Module) shuffle(p *Player, _ discord.SlashCommandInteractionData, e *ha
 	return done(e, "🔀 Shuffled %d tracks.", n)
 }
 
-func (m *Module) remove(p *Player, d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
-	t, err := p.Remove(d.Int("position"))
-	if err != nil {
-		return err
-	}
-	p.Note("🗑 Removed " + t.Title + by(e))
-	return done(e, "🗑 Removed %s", trackLink(t))
-}
-
 func (m *Module) volume(p *Player, d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	v := d.Int("percent")
 	p.SetVolume(v)
@@ -414,10 +391,7 @@ func (m *Module) showQueue(d discord.SlashCommandInteractionData, e *handler.Com
 	if len(s.Queue) == 0 {
 		b.WriteString("*The queue is empty.*")
 	}
-	var total time.Duration
-	for _, t := range s.Queue {
-		total += t.Duration
-	}
+	total := totalDuration(s.Queue)
 	start := (page - 1) * queuePageSize
 	for i := start; i < min(start+queuePageSize, len(s.Queue)); i++ {
 		t := s.Queue[i]
@@ -476,8 +450,7 @@ func (m *Module) button(_ discord.ButtonInteractionData, e *handler.ComponentEve
 		p.Shuffle()
 		p.Note("🔀 Shuffled" + by(e))
 	case "stop":
-		p.say("⏹ %s stopped the music.", e.User().EffectiveName())
-		m.destroy(*e.GuildID())
+		m.Stop(p.guildID, e.User().EffectiveName())
 		return e.DeferUpdateMessage()
 	}
 	// Also refresh the message the button was on (it may be a /nowplaying copy).
