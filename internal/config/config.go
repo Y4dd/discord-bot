@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"strings"
 
@@ -23,6 +24,12 @@ type Config struct {
 
 	YtDlpPath  string
 	FFmpegPath string
+
+	// The dashboard runs only when DiscordClientSecret is set (sign-in needs it).
+	DiscordClientSecret string
+	WebAddr             string         // listen address
+	WebURL              string         // address people open in their browser
+	WebAllowedUsers     []snowflake.ID // empty = anyone who shares a server with the bot
 }
 
 func Load() (Config, error) {
@@ -33,6 +40,10 @@ func Load() (Config, error) {
 		SpotifyClientSecret: os.Getenv("SPOTIFY_CLIENT_SECRET"),
 		YtDlpPath:           getenv("YTDLP_PATH", "yt-dlp"),
 		FFmpegPath:          getenv("FFMPEG_PATH", "ffmpeg"),
+
+		DiscordClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
+		WebAddr:             getenv("WEB_ADDR", "127.0.0.1:8080"),
+		WebURL:              getenv("WEB_URL", "http://localhost:8080"),
 	}
 	if c.DiscordToken == "" {
 		return c, errors.New("DISCORD_TOKEN is required")
@@ -43,6 +54,16 @@ func Load() (Config, error) {
 			return c, fmt.Errorf("invalid DEV_GUILD_ID: %w", err)
 		}
 		c.DevGuildID = id
+	}
+	if u, err := url.Parse(c.WebURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return c, fmt.Errorf("invalid WEB_URL %q: use e.g. https://bot.example.com", c.WebURL)
+	}
+	for _, v := range strings.FieldsFunc(os.Getenv("WEB_ALLOWED_USERS"), func(r rune) bool { return r == ',' || r == ' ' }) {
+		id, err := snowflake.Parse(v)
+		if err != nil {
+			return c, fmt.Errorf("invalid WEB_ALLOWED_USERS entry %q: use numeric Discord user IDs", v)
+		}
+		c.WebAllowedUsers = append(c.WebAllowedUsers, id)
 	}
 	switch strings.ToLower(getenv("LOG_LEVEL", "info")) {
 	case "debug":
@@ -56,6 +77,8 @@ func Load() (Config, error) {
 	}
 	return c, nil
 }
+
+func (c Config) WebEnabled() bool { return c.DiscordClientSecret != "" }
 
 func (c Config) SpotifyEnabled() bool {
 	return c.SpotifyClientID != "" && c.SpotifyClientSecret != ""

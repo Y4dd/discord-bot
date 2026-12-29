@@ -17,6 +17,7 @@ tickets and birthdays. State lives in a single SQLite file.
 | Engagement | `/rank` `/leaderboard` `/xp` (XP per message with cooldown, level-up reward roles), starboard, `/giveaway start\|end\|reroll`, `/poll` (native polls) |
 | Utility | `/remind me\|list\|cancel`, `/ticket panel\|close\|add` (private threads + transcripts), `/birthday set\|remove\|upcoming` (announced at 09:00 server time) |
 | Personal | `/timezone set\|show\|clear`: your timezone for typing dates in events and reminders |
+| Dashboard | Web app for the queue, playlists, settings, moderation cases, events and leaderboard. See [Dashboard](#dashboard). |
 | Config | `/config view\|timezone\|modlog\|warn-escalation\|welcome\|autorole\|verify\|starboard\|leveling\|level-reward\|tickets\|birthdays\|dj\|dj-mode` |
 
 ## Discord setup
@@ -69,6 +70,30 @@ docker compose run --rm --entrypoint sh bot -c 'rm -f bot.db-wal bot.db-shm && c
 docker compose start bot
 ```
 
+## Dashboard
+
+A web app served by the bot itself: live player with a drag-to-reorder queue, playlists, leaderboard, events,
+moderation cases and every `/config` setting. To turn it on:
+
+1. In the [developer portal](https://discord.com/developers/applications), open your app's **OAuth2** page. Under **Redirects** add
+   `http://localhost:8080/auth/callback`, then copy the **Client Secret** (reset it if it isn't shown).
+2. Put it in `.env` as `DISCORD_CLIENT_SECRET=...` and run `docker compose up -d --build`.
+3. Open <http://localhost:8080> on the machine running the bot.
+
+By default only that machine can open it. From elsewhere, either:
+
+- **SSH tunnel** (nothing else to change): `ssh -L 8080:localhost:8080 you@your-server`, then open <http://localhost:8080>.
+- **Your own domain**: point an HTTPS reverse proxy (Caddy, nginx, a Cloudflare tunnel) at port 8080, set
+  `WEB_URL=https://bot.example.com`, and add `https://bot.example.com/auth/callback` as a redirect.
+- **Home network or VPN**: set `WEB_BIND=0.0.0.0` and `WEB_URL=http://<address>:8080`, and add the matching redirect. This is
+  unencrypted, so don't use it over the internet.
+
+People sign in with Discord and only see servers they share with the bot. Settings need Manage Server, cases need
+Timeout Members, and music follows the same DJ and voice channel rules as the commands. Command permissions customized under
+Server Settings → Integrations don't apply here. To keep it to yourself, set `WEB_ALLOWED_USERS` to your Discord user ID.
+
+To look around with made-up data (no token needed): `go run -tags nodave ./cmd/preview`, then open <http://localhost:8090>.
+
 ## Running locally
 
 Requirements: Go 1.26, `ffmpeg` (with libopus), [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and
@@ -96,6 +121,11 @@ commands register globally, which can take a while to show up.
 | `DISCORD_TOKEN` | required | Bot token |
 | `DEV_GUILD_ID` | | Register commands to one guild only |
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | | Enable Spotify links |
+| `DISCORD_CLIENT_SECRET` | | Turns on the [dashboard](#dashboard) |
+| `WEB_URL` | `http://localhost:8080` | Address the dashboard is opened at |
+| `WEB_ADDR` | `127.0.0.1:8080` (`:8080` in Docker) | Address the dashboard listens on |
+| `WEB_ALLOWED_USERS` | | Limit the dashboard to these user IDs (comma-separated) |
+| `WEB_BIND` / `WEB_PORT` | `127.0.0.1` / `8080` | Docker: where the dashboard is published on the host |
 | `DB_PATH` | `bot.db` | SQLite file |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `YTDLP_PATH` / `FFMPEG_PATH` | `yt-dlp` / `ffmpeg` | Binary locations |
@@ -113,6 +143,7 @@ go test -tags "nodave integration" ./internal/modules/music/    # real YouTube/S
 
 ```
 cmd/bot/              entrypoint: config → db → scheduler → client → modules
+cmd/preview/          the dashboard with made-up data, for working on it
 internal/app/         shared deps (App), Module interface, reply/duration/role helpers
 internal/config/      environment config
 internal/db/          SQLite + embedded goose migrations
@@ -120,6 +151,7 @@ internal/scheduler/   persistent job queue (temp bans, reminders, event occurren
 internal/guildcfg/    per-guild settings (JSON document, cached)
 internal/dave/        DAVE implementation selection (build tag `nodave`)
 internal/modules/     one package per feature
+internal/web/         dashboard: JSON API, Discord sign-in, and the browser app in static/ (no build step)
 ```
 
 To add a feature, create a package under `internal/modules/` that implements `app.Module`

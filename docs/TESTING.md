@@ -367,3 +367,15 @@ For each failure, note:
 1. The step number (e.g. 4.7)
 2. What you did and what happened instead (screenshot if it's visual)
 3. Log lines from that time: `docker compose logs --since 15m bot`
+
+---
+
+## 13. Dashboard
+
+- [ ] 13.1 Set up as in the README and open it → sign in with Discord → you land on your server's overview.
+- [ ] 13.2 `/play` something in Discord → it appears in the player bar within a couple of seconds and the position matches what you hear.
+- [ ] 13.3 On **Queue**: add a song, drag to reorder, play a track now, remove one → `/queue` in Discord agrees, and the now-playing message shows who did it.
+- [ ] 13.4 Leave the voice channel → the controls are disabled and it says which channel to join.
+- [ ] 13.5 Change a setting and save → `/config view` shows it.
+- [ ] 13.6 Sign in as the **member** account → no Moderation or Settings pages, and only shared servers are listed.
+- [ ] 13.7 Set `WEB_ALLOWED_USERS` to your ID and restart → the member account is refused.

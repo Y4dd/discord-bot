@@ -51,6 +51,8 @@ func (s *Series) NextEnd() time.Time { return s.NextStart.Add(s.Duration) }
 
 type Store struct{ db *sql.DB }
 
+func NewStore(db *sql.DB) *Store { return &Store{db: db} }
+
 func (st *Store) Create(ctx context.Context, s *Series) error {
 	res, err := st.db.ExecContext(ctx,
 		`INSERT INTO event_series (guild_id, name, description, channel_id, location, duration_s, rrule, tz, dtstart,

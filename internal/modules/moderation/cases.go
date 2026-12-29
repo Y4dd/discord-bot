@@ -40,6 +40,8 @@ type Case struct {
 
 type CaseStore struct{ db *sql.DB }
 
+func NewCaseStore(db *sql.DB) *CaseStore { return &CaseStore{db: db} }
+
 func (s *CaseStore) Create(ctx context.Context, c *Case) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -92,6 +94,29 @@ func (s *CaseStore) ForTarget(ctx context.Context, guildID, targetID snowflake.I
 		return nil, err
 	}
 	return scanCases(rows)
+}
+
+// CaseFilter narrows List. Zero values match everything.
+type CaseFilter struct {
+	TargetID      snowflake.ID
+	Action        Action
+	Limit, Offset int
+}
+
+// List returns a page of the guild's cases, newest first, and how many match in total.
+func (s *CaseStore) List(ctx context.Context, guildID snowflake.ID, f CaseFilter) ([]Case, int, error) {
+	const where = ` WHERE guild_id = ?1 AND (?2 = 0 OR target_id = ?2) AND (?3 = '' OR action = ?3)`
+	args := []any{int64(guildID), int64(f.TargetID), string(f.Action)}
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mod_cases`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.db.QueryContext(ctx, caseSelect+where+` ORDER BY case_no DESC LIMIT ?4 OFFSET ?5`, append(args, f.Limit, f.Offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	cases, err := scanCases(rows)
+	return cases, total, err
 }
 
 func (s *CaseStore) ActiveWarnings(ctx context.Context, guildID, targetID snowflake.ID) (int, error) {
