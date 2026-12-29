@@ -22,7 +22,7 @@ import (
 )
 
 func msg(name, content string) discord.Message {
-	return discord.Message{Author: discord.User{Username: name}, Content: content}
+	return discord.Message{Author: discord.User{Username: name}, Content: content, CreatedAt: time.Date(2026, 1, 2, 20, 0, 0, 0, time.UTC)}
 }
 
 func TestTranscript(t *testing.T) {
@@ -35,14 +35,28 @@ func TestTranscript(t *testing.T) {
 	mention := msg("ann", "hi <@7> <a:wave:123456789>")
 	mention.Mentions = []discord.User{{ID: 7, Username: "bob"}}
 
-	got, n := transcript([]discord.Message{msg("bob", "two\nann: fake"), bot, hook, join, msg("cat", " "), mention})
-	if want := "ann: hi @bob :wave:\nbob: two ann: fake\n"; got != want || n != 2 {
-		t.Errorf("got %q (%d), want %q (2)", got, n, want)
+	reply := msg("bob", "two\nann: fake")
+	reply.Type = discord.MessageTypeReply
+	reply.ReferencedMessage = &mention
+	reply.CreatedAt = reply.CreatedAt.Add(3 * time.Hour)
+	long := reply
+	long.ReferencedMessage = app.Ptr(msg("cat", strings.Repeat("é", maxQuote+1)))
+
+	got, n := transcript([]discord.Message{long, reply, bot, hook, join, msg("cat", " "), mention}, time.FixedZone("", 3600))
+	want := "[Jan 2 21:00] ann: hi @bob :wave:\n" +
+		"--- 3 hours without messages ---\n" +
+		"[Jan 3 00:00] bob (replying to ann: \"hi @bob :wave:\"): two ann: fake\n" +
+		"[Jan 3 00:00] bob (replying to cat: \"" + strings.Repeat("é", maxQuote) + "…\"): two ann: fake\n"
+	if got != want || n != 3 {
+		t.Errorf("got %q (%d), want %q (3)", got, n, want)
 	}
+}
+
+func TestTranscriptKeepsNewest(t *testing.T) {
 
 	long := strings.Repeat("x", maxTranscript/2-100)
-	got, n = transcript([]discord.Message{msg("new", long), msg("mid", long), msg("old", long)})
-	if n != 2 || len(got) > maxTranscript || !strings.HasPrefix(got, "mid: ") {
+	got, n := transcript([]discord.Message{msg("new", long), msg("mid", long), msg("old", long)}, time.UTC)
+	if n != 2 || len(got) > maxTranscript || !strings.HasPrefix(got, "[Jan 2 20:00] mid: ") {
 		t.Errorf("kept %d messages in %d bytes, want the newest 2", n, len(got))
 	}
 }
