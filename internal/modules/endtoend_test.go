@@ -578,6 +578,9 @@ func testPlaylists(w *world) {
 	w.ok(member, "/playlist create", obj{"name": "Chill"})
 	w.refused(w.run(member, general, "/playlist create", obj{"name": "chill"}), "already")
 	w.refused(w.run(member, general, "/playlist add", obj{"playlist": "Chill", "query": "http://192.168.1.1/"}), "aren't supported")
+	const empty = "https://www.youtube.com/playlist?list=empty"
+	w.refused(w.run(member, general, "/playlist add", obj{"playlist": "Chill", "query": empty}), "othing playable")
+	w.refused(w.run(member, general, "/play", obj{"query": empty}), "othing playable")
 	for i := range 25 {
 		w.ok(member, "/playlist add", obj{"playlist": "Chill", "query": fmt.Sprint("track ", i)})
 	}

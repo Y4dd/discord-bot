@@ -126,6 +126,7 @@ func newWorld(t *testing.T) *world {
 	ytdlp := filepath.Join(dir, "yt-dlp")
 	if err := os.WriteFile(ytdlp, []byte(`#!/bin/sh
 for last; do :; done
+case "$last" in *list=empty) printf '{"_type":"playlist","title":"Empty","entries":[]}'; exit;; esac
 title=$(printf '%s' "$last" | sed 's/^ytsearch1://' | tr -d '"\\')
 printf '{"title":"%s","webpage_url":"https://www.youtube.com/watch?v=%s","duration":214}' "$title" "$(printf '%s' "$title" | tr -d ' ')"
 `), 0o755); err != nil {
