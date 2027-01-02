@@ -1,6 +1,6 @@
 // The pages other than the queue. Each takes a context { guild, base, session, args, go } and returns its element.
 import { addForm, trackRow } from "./player.js";
-import { api, ask, avatar, count, day, field, fill, h, icon, iconButton, run, sortable, span, when } from "./util.js";
+import { api, ask, avatar, count, day, field, fill, h, icon, iconButton, refill, run, sortable, span, when } from "./util.js";
 
 const head = (title, sub, ...actions) =>
   h("div", { class: "head" }, h("div", null, h("h1", null, title), sub && h("p", { class: "muted" }, sub)), h("div", { class: "row wrap" }, actions));
@@ -85,16 +85,17 @@ async function playlist(ctx, id) {
     title.textContent = p.name;
     sub.textContent = `${p.scope === "guild" ? `Shared with ${ctx.guild.name}` : "Only you can see this"}, ${count(d.tracks.length, "track")}, ${span(d.tracks.reduce((n, t) => n + t.duration, 0))}`;
     empty.hidden = d.tracks.length > 0;
-    fill(list, d.tracks.map((t, i) => trackRow(t, i, { people: d.people, grip: p.editable, buttons: p.editable
-      ? [iconButton("x", `Remove ${t.title}`, async (e) => { await run(e.currentTarget, () => api("DELETE", `${path}/tracks/${t.id}`)); await load(); })] : [] })));
+    refill(list, d.tracks.map((t, i) => trackRow(t, i, { people: d.people, grip: p.editable, buttons: p.editable
+      ? [iconButton("x", `Remove ${t.title}`, async (e) => { await run(e.currentTarget, () => api("DELETE", `${path}/tracks/${t.id}`)); await refresh(); })] : [] })));
   };
+  const refresh = () => run(null, load);
   await load();
-  sortable(list, async (track, to) => { await run(null, () => api("PATCH", `${path}/tracks/${track}`, { to })); await load(); });
+  sortable(list, async (track, to) => { await run(null, () => api("PATCH", `${path}/tracks/${track}`, { to })); await refresh(); });
 
   const rename = async (e) => {
     const button = e.currentTarget;
     const v = await ask({ title: "Rename playlist", confirm: "Rename", fields: [field("Name", h("input", { name: "name", maxlength: "50", required: true, value: p.name }))] });
-    if (v && await run(button, () => api("PATCH", path, v))) await load();
+    if (v && await run(button, () => api("PATCH", path, v))) await refresh();
   };
   const remove = async (e) => {
     const button = e.currentTarget;
@@ -110,7 +111,7 @@ async function playlist(ctx, id) {
         p.editable && [iconButton("edit", "Rename playlist", rename), iconButton("trash", "Delete playlist", remove)]))),
     p.editable && addForm("Add to the playlist", async (b, v) => {
       const out = await run(b, () => api("POST", `${path}/tracks`, { from: "query", ...v }));
-      if (out) await load();
+      if (out) await refresh();
       return out;
     }),
     h("section", { class: "panel flush", "aria-label": "Tracks" }, list, empty));

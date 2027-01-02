@@ -60,6 +60,8 @@ let ctx, lastHash = location.hash;
 async function show() {
   if (ctx?.dirty?.() && location.hash !== lastHash && !confirm("Leave without saving your changes?")) {
     history.replaceState(null, "", lastHash);
+    const picker = app.querySelector(".server select");
+    if (picker) picker.value = guild.id;
     return;
   }
   lastHash = location.hash;
