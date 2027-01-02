@@ -7,6 +7,7 @@ require (
 	github.com/disgoorg/godave/golibdave v0.3.0
 	github.com/disgoorg/omit v1.0.0
 	github.com/disgoorg/snowflake/v2 v2.0.3
+	github.com/gorilla/websocket v1.5.3
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/teambition/rrule-go v1.8.2
 	github.com/zmb3/spotify/v2 v2.4.3
@@ -20,7 +21,6 @@ require (
 	github.com/disgoorg/json/v2 v2.0.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/klauspost/compress v1.20.4 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mfridman/interpolate v0.2.0 // indirect
