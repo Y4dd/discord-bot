@@ -151,7 +151,7 @@ func (s *Server) validateSettings(guildID snowflake.ID, member discord.Member, o
 	}
 
 	for _, c := range [][2]snowflake.ID{
-		{old.ModLogChannel, cfg.ModLogChannel}, {old.WelcomeChannel, cfg.WelcomeChannel}, {old.StarboardChannel, cfg.StarboardChannel},
+		{old.ModLogChannel, cfg.ModLogChannel}, {old.MemberLogChannel, cfg.MemberLogChannel}, {old.WelcomeChannel, cfg.WelcomeChannel}, {old.StarboardChannel, cfg.StarboardChannel},
 		{old.LevelUpChannel, cfg.LevelUpChannel}, {old.TicketLogChannel, cfg.TicketLogChannel}, {old.BirthdayChannel, cfg.BirthdayChannel},
 	} {
 		if c[1] == 0 || c[1] == c[0] {

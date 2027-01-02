@@ -91,6 +91,7 @@ func (m *Module) extras() string {
 		"**Optional extras**\n" +
 		"`/config dj` limit music to a role\n" +
 		"`/config tickets`, then `/ticket panel` for private support threads\n" +
+		"`/config memberlog` log who joins and leaves\n" +
 		"`/config verify`, then `/verify-panel` to let members in with a button\n" +
 		"`/rolepanel create` for roles members pick themselves\n" +
 		"`/config view` shows every setting"

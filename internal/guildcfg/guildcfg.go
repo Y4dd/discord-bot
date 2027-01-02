@@ -22,6 +22,8 @@ type Settings struct {
 
 	// Moderation
 	ModLogChannel snowflake.ID `json:"mod_log_channel,omitempty"`
+	// MemberLogChannel gets a message for everyone who joins or leaves.
+	MemberLogChannel snowflake.ID `json:"member_log_channel,omitempty"`
 	// Warn escalation: at WarnTimeoutAt active warnings, time out for WarnTimeoutMinutes; at WarnBanAt, ban. 0 disables.
 	WarnTimeoutAt      int `json:"warn_timeout_at,omitempty"`
 	WarnTimeoutMinutes int `json:"warn_timeout_minutes,omitempty"`
@@ -163,6 +165,7 @@ func (s *Settings) Forget(gone func(snowflake.ID) bool) []string {
 		changes string
 	}{
 		{&s.ModLogChannel, "The mod log is off."},
+		{&s.MemberLogChannel, "The join and leave log is off."},
 		{&s.WelcomeChannel, "Welcome and goodbye messages are off."},
 		{&s.StarboardChannel, "The starboard is off."},
 		{&s.LevelUpChannel, "Level-ups are announced where they happen."},
