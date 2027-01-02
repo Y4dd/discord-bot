@@ -62,6 +62,8 @@ type Player struct {
 	offset      time.Duration
 	npMessage   snowflake.ID
 	npChannel   snowflake.ID // textChannel can change while the message is up
+	npEditing   bool         // an edit of the message is running
+	npStale     bool         // the message is out of date
 	lastAction  string       // shown on the now-playing message instead of posting a chat line
 	idleTimer   *time.Timer
 	aloneTimer  *time.Timer
@@ -368,17 +370,33 @@ func (p *Player) Note(action string) {
 	p.refreshNowPlaying()
 }
 
+// refreshNowPlaying updates the message in the background: Discord delays edits that come quickly after each other,
+// and nobody's click should wait for that. Changes made during an edit are shown together by one more.
 func (p *Player) refreshNowPlaying() {
 	p.mu.Lock()
-	id, ch := p.npMessage, p.npChannel
-	p.mu.Unlock()
-	if id == 0 {
+	defer p.mu.Unlock()
+	p.npStale = true
+	if p.npEditing {
 		return
 	}
-	s := p.Snapshot()
-	_, _ = p.m.app.Client.Rest.UpdateMessage(ch, id, discord.MessageUpdate{
-		Embeds: &[]discord.Embed{nowPlayingEmbed(s)}, Components: app.Ptr(controls(s)),
-	})
+	p.npEditing = true
+	go func() {
+		for {
+			p.mu.Lock()
+			id, ch := p.npMessage, p.npChannel
+			if !p.npStale || id == 0 {
+				p.npEditing = false
+				p.mu.Unlock()
+				return
+			}
+			p.npStale = false
+			p.mu.Unlock()
+			s := p.Snapshot()
+			_, _ = p.m.app.Client.Rest.UpdateMessage(ch, id, discord.MessageUpdate{
+				Embeds: &[]discord.Embed{nowPlayingEmbed(s)}, Components: app.Ptr(controls(s)),
+			})
+		}
+	}()
 }
 
 func (p *Player) positionLocked() time.Duration {

@@ -270,6 +270,9 @@ func (m *Module) leaderboardMessage(ctx context.Context, guildID snowflake.ID, p
 func (m *Module) adjust(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	user := d.User("user")
 	amount := int64(d.Int("amount"))
+	if err := e.DeferCreateMessage(true); err != nil { // there can be many reward roles to change
+		return err
+	}
 	var xp int64
 	err := m.app.DB.QueryRowContext(e.Ctx,
 		`INSERT INTO member_xp (guild_id, user_id, xp) VALUES (?, ?, MAX(?, 0))
@@ -295,5 +298,7 @@ func (m *Module) adjust(d discord.SlashCommandInteractionData, e *handler.Comman
 			}
 		}
 	}
-	return e.CreateMessage(app.Success("%s now has %d XP (level %d).", user.Mention(), xp, level))
+	_, err = e.UpdateInteractionResponse(discord.MessageUpdate{
+		Embeds: app.Ptr(app.Success("%s now has %d XP (level %d).", user.Mention(), xp, level).Embeds)})
+	return err
 }

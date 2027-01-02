@@ -128,7 +128,12 @@ func (m *Module) open(_ discord.ButtonInteractionData, e *handler.ComponentEvent
 	if existing, err := m.query(e.Ctx, `WHERE guild_id = ? AND opener_id = ? AND status = 'open'`, int64(guildID), int64(user.ID)); err != nil {
 		return err
 	} else if existing != nil {
-		if _, err := e.Client().Rest.GetChannel(existing.ThreadID); !app.IsNotFound(err) {
+		if ch, err := e.Client().Rest.GetChannel(existing.ThreadID); !app.IsNotFound(err) {
+			// Leaving the server took them out of the thread, so bring back those who returned.
+			if t, ok := ch.(discord.GuildThread); ok && t.ThreadMetadata.Archived { // nobody can be added to an archived thread
+				_, _ = e.Client().Rest.UpdateChannel(existing.ThreadID, discord.GuildThreadUpdate{Archived: app.Ptr(false)})
+			}
+			_ = e.Client().Rest.AddThreadMember(existing.ThreadID, user.ID)
 			return app.Errorf("You already have an open ticket: %s", discord.ChannelMention(existing.ThreadID))
 		}
 		// Someone deleted the thread, which would otherwise lock this member out of tickets for good.

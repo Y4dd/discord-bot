@@ -127,7 +127,7 @@ func (s *Server) musicAction(r *request) (any, error) {
 	}
 	name := r.member.User.EffectiveName()
 	// note reports the action on Discord's now-playing message without making the browser wait for it.
-	note := func(format string, args ...any) { go p.Note(fmt.Sprintf(format, args...) + " by " + name) }
+	note := func(format string, args ...any) { p.Note(fmt.Sprintf(format, args...) + " by " + name) }
 
 	switch action {
 	case "pause":

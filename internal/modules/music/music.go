@@ -495,8 +495,9 @@ func (m *Module) button(_ discord.ButtonInteractionData, e *handler.ComponentEve
 		p.Shuffle()
 		p.Note("🔀 Shuffled" + by(e))
 	case "stop":
+		err := e.DeferUpdateMessage() // first, as leaving the channel can take a while
 		m.Stop(p.guildID, e.User().EffectiveName())
-		return e.DeferUpdateMessage()
+		return err
 	}
 	// Also refresh the message the button was on (it may be a /nowplaying copy).
 	s := p.Snapshot()

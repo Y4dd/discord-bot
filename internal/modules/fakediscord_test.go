@@ -89,23 +89,24 @@ type world struct {
 	ran     map[string]bool
 	done    chan error
 
-	mu       sync.Mutex
-	nextID   snowflake.ID
-	people   map[snowflake.ID]*person
-	channels map[snowflake.ID]obj
-	messages []obj // every message and interaction response, oldest first
-	banned   map[snowflake.ID]bool
-	native   map[string]obj // scheduled events
-	calls    []string
-	modal    obj
-	choices  []any
-	replied  bool
-	errors   int // error replies shown so far
-	asked    int // calls made before the current interaction
-	playing  bool
-	noEvents bool // the bot may not create events
-	noUnban  bool // the bot may not lift bans
-	logs     []string
+	mu        sync.Mutex
+	nextID    snowflake.ID
+	people    map[snowflake.ID]*person
+	channels  map[snowflake.ID]obj
+	messages  []obj // every message and interaction response, oldest first
+	banned    map[snowflake.ID]bool
+	native    map[string]obj // scheduled events
+	calls     []string
+	modal     obj
+	choices   []any
+	replied   bool
+	errors    int // error replies shown so far
+	asked     int // calls made before the current interaction
+	playing   bool
+	noEvents  bool          // the bot may not create events
+	noUnban   bool          // the bot may not lift bans
+	holdEdits chan struct{} // while set, edits of messages wait for it to close, as when there are too many
+	logs      []string
 }
 
 func newWorld(t *testing.T) *world {
@@ -312,9 +313,14 @@ func (w *world) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		_ = json.Unmarshal(data, &body)
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	path := strings.Trim(strings.SplitN(r.URL.Path, "/", 4)[3], "/") // drop /api/vN
+	w.mu.Lock()
+	if hold := w.holdEdits; hold != nil && r.Method == "PATCH" && strings.HasPrefix(path, "channels/") && strings.Contains(path, "/messages/") {
+		w.mu.Unlock()
+		<-hold
+		w.mu.Lock()
+	}
+	defer w.mu.Unlock()
 	w.calls = append(w.calls, r.Method+" "+path)
 	status, reply := 400, any(obj{"code": 50035, "message": "Invalid Form Body"})
 	if !refusesEmoji(body) {
@@ -486,8 +492,13 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		return 200, w.messages[i]
 	case "POST webhooks token 3":
 		w.checkMessage(body, true, files)
-		w.errors++ // only failures after a deferred answer are sent this way
-		return 200, w.store(general, body, selfID)
+		if strings.Contains(string(encode(body)), `"title":"Couldn't `) { // a failure after a deferred answer
+			w.errors++
+			return 200, w.store(general, body, selfID)
+		}
+		m := w.store(general, body, selfID)
+		m["response"] = true
+		return 200, m
 	}
 	w.t.Errorf("the fake Discord doesn't know %s %s", r.Method, strings.Join(p, "/"))
 	return 500, obj{"message": "unknown route"}
@@ -670,6 +681,11 @@ func (w *world) send(who *person, channel snowflake.ID, typ int, data obj, messa
 			made := slices.DeleteFunc(slices.Clone(w.calls[w.asked:]), func(c string) bool { return strings.HasPrefix(c, "GET ") })
 			if len(made) > slowCalls && !w.playing {
 				w.t.Errorf("%d calls before answering %v, Discord gives up after 3 seconds: %v", len(made), in["data"], made)
+			}
+			if message != nil && !w.playing && slices.ContainsFunc(made, func(c string) bool {
+				return strings.HasPrefix(c, "PATCH channels/") && strings.Contains(c, "/messages/")
+			}) {
+				w.t.Errorf("a button edits a message before answering. Discord delays those edits when many people click: %v", made)
 			}
 			w.respond(kind, body, channel, message)
 			if kind == discord.InteractionResponseTypeAutocompleteResult || strings.Contains(string(encode(body)), `"title":"Couldn't `) {
@@ -870,7 +886,10 @@ func (w *world) click(who *person, label string, values ...string) error {
 	if c["type"] == float64(3) {
 		data["values"] = values
 	}
-	return w.send(who, m["channel_id"].(snowflake.ID), 3, data, m)
+	w.mu.Lock()
+	channel := m["channel_id"].(snowflake.ID)
+	w.mu.Unlock()
+	return w.send(who, channel, 3, data, m)
 }
 
 func (w *world) clickOK(who *person, label string, values ...string) string {

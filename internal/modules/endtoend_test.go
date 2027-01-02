@@ -40,7 +40,9 @@ func TestEndToEnd(t *testing.T) {
 		{"birthdays", testBirthdays}, {"rest", testRest},
 	} {
 		t.Run(part.name, func(t *testing.T) {
+			w.mu.Lock() // requests from the background use it too
 			w.t = t
+			w.mu.Unlock()
 			part.run(w)
 		})
 	}
@@ -369,6 +371,16 @@ func testLeveling(w *world) {
 		w.t.Error("the leaderboard's Next button did nothing")
 	}
 	w.clickOK(member, "Previous")
+	old := w.settings().LevelRewards
+	rewards := func(r map[int]snowflake.ID) {
+		if _, err := w.app.Settings.Update(w.t.Context(), guildID, func(s *guildcfg.Settings) { s.LevelRewards = r }); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	rewards(map[int]snowflake.ID{1: blue, 2: blue, 3: blue, 4: blue, 5: blue})
+	w.says(w.ok(owner, "/xp", obj{"user": member, "amount": 50000}), "now has") // many roles to hand out
+	w.ok(owner, "/xp", obj{"user": member, "amount": -100000})
+	rewards(old)
 	w.ok(owner, "/xp", obj{"user": member, "amount": -100000})
 	w.says(w.ok(member, "/rank", nil), "0")
 	if slices.Contains(member.roles, reward) {
@@ -647,6 +659,31 @@ func testMusic(w *world) {
 	}
 	w.says(w.clickOK(member, "/music-like"), "Liked songs")
 
+	// Controls answer at once even when Discord holds back edits of the now-playing message, which catches up later.
+	hold, clicked := make(chan struct{}), make(chan struct{})
+	w.mu.Lock()
+	w.holdEdits = hold
+	w.mu.Unlock()
+	go func() {
+		defer close(clicked)
+		for range 2 {
+			w.ok(member, "/pause", nil)
+			w.ok(member, "/resume", nil)
+		}
+		w.ok(member, "/volume", obj{"percent": 70})
+	}()
+	select {
+	case <-clicked:
+	case <-time.After(5 * time.Second):
+		w.t.Error("music controls wait for the now-playing message")
+	}
+	w.mu.Lock()
+	w.holdEdits = nil
+	w.mu.Unlock()
+	close(hold)
+	<-clicked
+	w.posted(general, "Volume 70%") // it catches up
+
 	// However fast tracks change, and wherever /play was used last, one now-playing message is left.
 	w.okIn(member, system, "/play", obj{"query": "from elsewhere"})
 	for range 6 {
@@ -738,8 +775,11 @@ func testStarboard(w *world) {
 func testGiveaways(w *world) {
 	w.refused(w.run(owner, general, "/giveaway start", obj{"prize": "Nitro", "duration": "10s"}), "")
 	w.ok(owner, "/giveaway start", obj{"prize": "Nitro", "duration": "2m", "winners": 1})
-	w.says(w.clickOK(member, "Enter"), "")
-	w.clickOK(member, "Enter") // leaves
+	w.says(w.clickOK(member, "Enter"), "You're entered")
+	if m, _ := w.control("Enter"); !strings.Contains(string(encode(m)), "Entries: **1**") {
+		w.t.Errorf("the giveaway doesn't count the entry: %s", encode(m))
+	}
+	w.says(w.clickOK(member, "Enter"), "You left")
 	w.clickOK(member, "Enter")
 	w.clickOK(other, "Enter")
 	w.due("giveaways.end")
@@ -839,9 +879,15 @@ func testTickets(w *world) {
 	w.refused(w.run(member, support, "/ticket panel", nil), "Manage Server")
 	w.okIn(owner, support, "/ticket panel", nil)
 	w.says(w.clickOK(member, "Open a ticket"), "Your ticket is open")
-	w.refused(w.click(member, "Open a ticket"), "already have an open ticket")
 	msg, _ := w.control("Close ticket")
 	thread := msg["channel_id"].(snowflake.ID)
+	// They left the server, which took them out of the thread, and came back after it was archived.
+	w.mu.Lock()
+	w.channels[thread]["thread_metadata"], w.calls = obj{"archived": true}, nil
+	w.mu.Unlock()
+	w.refused(w.click(member, "Open a ticket"), "already have an open ticket")
+	w.called(fmt.Sprintf("PATCH channels/%d", thread))
+	w.called(fmt.Sprintf("PUT channels/%d/thread-members/%d", thread, member.id))
 	w.refused(w.run(owner, general, "/ticket close", nil), "inside an open ticket")
 	w.okIn(member, thread, "/ticket add", obj{"user": owner})
 	w.refused(w.run(other, thread, "/ticket add", obj{"user": other}), "opener or support staff")
