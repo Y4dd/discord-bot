@@ -10,6 +10,7 @@ func TestParseWhen(t *testing.T) {
 	cases := map[string]time.Time{
 		"2h30m":            now.Add(150 * time.Minute),
 		"in 3 days":        now.Add(72 * time.Hour),
+		"tomorrow 9am":     time.Date(2026, 11, 6, 9, 0, 0, 0, time.UTC),
 		"2026-12-01 09:00": time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
 	}
 	for in, want := range cases {

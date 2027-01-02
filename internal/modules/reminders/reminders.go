@@ -44,7 +44,7 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 				discord.ApplicationCommandOptionSubCommand{
 					Name: "me", Description: "Set a reminder",
 					Options: []discord.ApplicationCommandOption{
-						discord.ApplicationCommandOptionString{Name: "when", Description: "In how long (2h30m, 3d) or when (2026-12-01 09:00)", Required: true},
+						discord.ApplicationCommandOptionString{Name: "when", Description: "In how long (2h30m, 3d) or when (18:00, tomorrow 9am, 2026-12-01 09:00)", Required: true},
 						discord.ApplicationCommandOptionString{Name: "text", Description: "What to remind you about", Required: true, MaxLength: app.Ptr(1000)},
 						discord.ApplicationCommandOptionString{Name: "timezone", Description: "Timezone for an absolute time (default: yours, or the server's)", Autocomplete: true},
 						discord.ApplicationCommandOptionBool{Name: "dm", Description: "Remind me in DMs instead of this channel"},
@@ -86,9 +86,9 @@ func ParseWhen(s string, loc *time.Location, now time.Time) (time.Time, error) {
 	if d, err := app.ParseDuration(s); err == nil {
 		return now.Add(d), nil
 	}
-	t, err := app.ParseDateTime(s, loc)
+	t, err := app.ParseDateTime(s, loc, now)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("couldn't understand %q: use a duration like 2h30m or a date like 2026-12-01 09:00", s)
+		return time.Time{}, fmt.Errorf("couldn't understand %q: use a duration like 2h30m, a time like 18:00 or tomorrow 9am, or a date like 2026-12-01 09:00", s)
 	}
 	return t, nil
 }

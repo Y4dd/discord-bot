@@ -27,9 +27,41 @@ func TestParseDuration(t *testing.T) {
 	}
 }
 
+func TestParseDateTime(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Half past midnight on the day the clocks change, when it is still the day before in UTC.
+	now := time.Date(2026, 10, 25, 0, 30, 0, 0, berlin).UTC()
+	for in, want := range map[string]string{
+		"2026-11-20 19:30":    "2026-11-20 19:30",
+		"2026-10-24 19:30":    "2026-10-24 19:30", // callers say that it has passed
+		"19:30":               "2026-10-25 19:30",
+		"00:15":               "2026-10-26 00:15",
+		"0:30":                "2026-10-26 00:30",
+		"7pm":                 "2026-10-25 19:00",
+		"at 7 PM":             "2026-10-25 19:00",
+		"today 00:15":         "2026-10-25 00:15",
+		"Tomorrow 9am":        "2026-10-26 09:00",
+		" tomorrow  at 9:05 ": "2026-10-26 09:05",
+	} {
+		if got, err := ParseDateTime(in, berlin, now); err != nil || got.Format("2006-01-02 15:04") != want {
+			t.Errorf("ParseDateTime(%q) = %v, %v; want %s", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "tomorrow", "today", "9", "25:00", "tomorrow 2026-11-20 19:30", "next friday"} {
+		if got, err := ParseDateTime(bad, berlin, now); err == nil {
+			t.Errorf("ParseDateTime(%q) = %v, want an error", bad, got)
+		}
+	}
+}
+
 func TestFormatDuration(t *testing.T) {
 	cases := map[time.Duration]string{
+		0:                            "0s",
 		30 * time.Second:             "30s",
+		90 * time.Second:             "1m 30s",
 		90 * time.Minute:             "1h 30m",
 		26*time.Hour + 5*time.Minute: "1d 2h 5m",
 		7 * 24 * time.Hour:           "7d",

@@ -740,9 +740,10 @@ func testEventChanges(w *world) {
 	w.clickOK(member, "/going")
 
 	w.refused(w.run(owner, general, "/event edit", obj{"event": 2, "start": "2020-01-01 10:00"}), "future")
+	w.refused(w.run(owner, general, "/event edit", obj{"event": 2, "start": "soon"}), `"soon"`)
 	w.refused(w.run(owner, general, "/event edit", obj{"event": 2, "location": "x"}), "external")
 	w.refused(w.run(owner, general, "/event edit", obj{"event": 2, "name": " "}), "name")
-	announced := w.ok(owner, "/event edit", obj{"event": 2, "start": at(day.Add(time.Hour))})
+	announced := w.ok(owner, "/event edit", obj{"event": 2, "start": day.Add(time.Hour).Format("15:04")}) // keeps its day
 	w.says(announced, "moved from")
 	if strings.Contains(announced, `"flags":64`) {
 		w.t.Error("only the editor can see that the event moved")
