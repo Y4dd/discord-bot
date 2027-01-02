@@ -46,6 +46,12 @@ func ParseOptions(s string) []string {
 }
 
 func (m *Module) poll(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	if err := app.RequireCanPost(e); err != nil {
+		return err
+	}
+	if !e.Member().Permissions.Has(discord.PermissionSendPolls) {
+		return app.Errorf("You need the **Create Polls** permission in this channel.")
+	}
 	opts := ParseOptions(d.String("options"))
 	if len(opts) < 2 || len(opts) > 10 {
 		return app.Errorf("Give between 2 and 10 answers separated by `|`.")

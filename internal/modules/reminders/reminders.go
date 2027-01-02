@@ -105,6 +105,11 @@ func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.Comman
 		}
 		loc = app.LoadLocation(tz)
 	}
+	if !d.Bool("dm") {
+		if err := app.RequireCanPost(e); err != nil {
+			return app.Errorf("%v Add `dm:True` to be reminded in DMs.", err)
+		}
+	}
 	now := time.Now()
 	at, err := ParseWhen(d.String("when"), loc, now)
 	if err != nil {
@@ -160,8 +165,11 @@ func (m *Module) fire(_ context.Context, job scheduler.Job) error {
 			discord.UserMention(p.UserID), app.Timestamp(time.Unix(p.CreatedAt, 0), "R"))
 	}
 	_, err := m.app.Client.Rest.CreateMessage(p.ChannelID, msg)
+	if !p.DM && (app.IsForbidden(err) || app.IsNotFound(err)) {
+		err = m.dm(p.UserID, msg) // the channel is gone or closed to the bot
+	}
 	if app.IsForbidden(err) || app.IsNotFound(err) {
-		return nil // channel gone or no access: nothing more we can do
+		return nil // nowhere left to reach them
 	}
 	return err
 }
