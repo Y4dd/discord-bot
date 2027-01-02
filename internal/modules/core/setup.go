@@ -72,6 +72,11 @@ func (m *Module) plan(ctx context.Context, guildID, userID snowflake.ID) ([]step
 	}
 	var system snowflake.ID
 	if g, ok := m.app.Client.Caches.Guild(guildID); ok {
+		cfg.Forget(func(id snowflake.ID) bool { // offer to replace channels that were deleted while the bot was offline
+			_, isChannel := m.app.Client.Caches.Channel(id)
+			_, isRole := m.app.Client.Caches.Role(guildID, id)
+			return !isChannel && !isRole
+		})
 		system = m.systemChannel(g.Guild)
 	}
 	return recommended(cfg, guildID, m.app.Client.ID(), system, tz), nil
@@ -164,7 +169,44 @@ func (m *Module) applySetup(_ discord.ButtonInteractionData, e *handler.Componen
 }
 
 func (m *Module) Listeners() []bot.EventListener {
-	return []bot.EventListener{app.AsyncListener(m.app.Logger, m.onGuildJoin)}
+	return []bot.EventListener{
+		app.AsyncListener(m.app.Logger, m.onGuildJoin),
+		app.AsyncListener(m.app.Logger, func(e *events.GuildChannelDelete) {
+			m.forget(e.GuildID, e.ChannelID, "The channel **#"+e.Channel.Name()+"**")
+		}),
+		app.AsyncListener(m.app.Logger, func(e *events.RoleDelete) {
+			m.forget(e.GuildID, e.RoleID, "The role **"+e.Role.Name+"**")
+		}),
+	}
+}
+
+// forget clears the settings that used a deleted channel or role and reports it in the mod log. Left alone, they
+// would look configured while doing nothing.
+func (m *Module) forget(guildID, id snowflake.ID, what string) {
+	ctx := context.Background()
+	gone := func(other snowflake.ID) bool { return other == id }
+	cfg, err := m.app.Settings.Get(ctx, guildID)
+	if err == nil && len(cfg.Forget(gone)) == 0 {
+		return
+	}
+	var changes []string
+	if err == nil {
+		cfg, err = m.app.Settings.Update(ctx, guildID, func(s *guildcfg.Settings) { changes = s.Forget(gone) })
+	}
+	if err != nil {
+		m.app.Logger.Error("forget deleted channel or role", slog.Any("err", err), slog.String("guild", guildID.String()))
+		return
+	}
+	if cfg.ModLogChannel == 0 {
+		return
+	}
+	if _, err := m.app.Client.Rest.CreateMessage(cfg.ModLogChannel, discord.MessageCreate{
+		Embeds: []discord.Embed{{Title: "Settings changed", Color: app.ColorWarn,
+			Description: what + " was deleted, and I was using it:\n• " + strings.Join(changes, "\n• ") + "\n\nUse `/config` to pick another one."}},
+		AllowedMentions: &discord.AllowedMentions{},
+	}); err != nil {
+		m.app.Logger.Warn("report deleted channel or role", slog.Any("err", err), slog.String("guild", guildID.String()))
+	}
 }
 
 // onGuildJoin says hello in a server the bot was just added to.

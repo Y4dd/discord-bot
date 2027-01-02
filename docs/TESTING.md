@@ -42,6 +42,7 @@ You need **two Discord accounts**: your main account (server owner) and a second
 - [ ] 1.1a `/setup` → lists what it will change. Press **Use recommended settings** → ✅ per step, `#mod-log` (hidden from the member) and
   `#starboard` (member can't post) exist. `/setup` again → "already set up". `/config view` shows the new settings.
 - [ ] 1.1b Run `/config starboard` with no options → starboard off. `/setup` offers only that step. Delete the channels it made.
+- [ ] 1.1c Delete `#starboard` → a "Settings changed" notice in `#mod-log`, and `/setup` offers to create it again.
 - [ ] 1.1c Without **Manage Channels**, `/setup` on a fresh server → "partly finished", naming the permission.
 - [ ] 1.2 `/config view` → embed with General, Moderation, Onboarding, Engagement, Utility and Music sections; timezone shows `UTC`.
 - [ ] 1.3 `/config timezone` → autocomplete lists timezones as you type (e.g. `amm` → `Asia/Amman`). Pick yours

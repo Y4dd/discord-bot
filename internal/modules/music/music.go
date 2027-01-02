@@ -212,6 +212,7 @@ func (m *Module) join(ctx context.Context, guildID, channelID, textChannel snowf
 	m.mu.Lock()
 	m.players[guildID] = p
 	m.mu.Unlock()
+	p.SetAlone(m.listeners(guildID, channelID) == 0) // they may have left while the bot was connecting
 	return p, nil
 }
 
