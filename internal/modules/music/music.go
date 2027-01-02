@@ -96,6 +96,7 @@ func (m *Module) Register(r handler.Router) {
 	r.SlashCommand("/shuffle", m.control(m.shuffle))
 	r.SlashCommand("/volume", m.control(m.volume))
 	r.ButtonComponent("/music/{action}", m.button)
+	r.ButtonComponent("/music-restore", m.restore)
 	m.registerQueue(r)
 	m.registerPlaylists(r)
 }
@@ -127,10 +128,7 @@ func (m *Module) endAll(why string) *sync.WaitGroup {
 	m.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, p := range players {
-		wg.Go(func() {
-			m.destroy(p.guildID)
-			p.say("%s", why)
-		})
+		wg.Go(func() { m.leave(p, why) })
 	}
 	return &wg
 }
