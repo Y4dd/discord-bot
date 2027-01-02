@@ -502,6 +502,7 @@ func testEventChanges(w *world) {
 }
 
 func testMusic(w *world) {
+	w.playing = true // until the end of testPlaylists
 	play := func(p *person, q string) error { return w.run(p, general, "/play", obj{"query": q}) }
 	w.refused(play(member, "a song"), "role to use music") // the DJ role set in testConfig
 	w.ok(owner, "/config dj", nil)
@@ -586,6 +587,7 @@ func testPlaylists(w *world) {
 	w.client.EventManager.DispatchEvent(&events.Ready{GenericEvent: events.NewGenericEvent(w.client, 0, 0)})
 	w.posted(general, "lost my connection")
 	w.refused(w.run(member, general, "/skip", nil), "Nothing is playing")
+	w.playing = false
 }
 
 func testStarboard(w *world) {
