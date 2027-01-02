@@ -600,6 +600,7 @@ func (m *Module) advance(ctx context.Context, s *Series) error {
 		s.DiscordEventID = 0
 		return m.store.Save(ctx, s)
 	}
+	before := *s
 	s.NextStart, s.Slot = next, next
 	ev, err := m.createDiscordEvent(s)
 	if err != nil {
@@ -610,7 +611,15 @@ func (m *Module) advance(ctx context.Context, s *Series) error {
 		_ = m.app.Client.Rest.DeleteGuildScheduledEvent(s.GuildID, ev.ID)
 		return err
 	}
-	return m.scheduleOccurrence(ctx, s)
+	if err := m.scheduleOccurrence(ctx, s); err != nil {
+		// Go back, or trying again would do nothing (the timer) or skip another occurrence (/event cancel).
+		*s = before
+		_ = m.store.Save(ctx, s)
+		_ = m.scheduleOccurrence(ctx, s)
+		_ = m.app.Client.Rest.DeleteGuildScheduledEvent(s.GuildID, ev.ID)
+		return err
+	}
+	return nil
 }
 
 func (m *Module) runRemind(ctx context.Context, job scheduler.Job) error {
@@ -993,11 +1002,18 @@ func (m *Module) cancel(d discord.SlashCommandInteractionData, e *handler.Comman
 	if err != nil {
 		return err
 	}
-	if err := m.app.Client.Rest.DeleteGuildScheduledEvent(s.GuildID, s.DiscordEventID); err != nil && !app.IsNotFound(err) {
-		return fmt.Errorf("delete scheduled event: %w", err)
+	eventID := s.DiscordEventID
+	remove := func() error {
+		if err := m.app.Client.Rest.DeleteGuildScheduledEvent(s.GuildID, eventID); err != nil && !app.IsNotFound(err) {
+			return fmt.Errorf("delete scheduled event: %w", err)
+		}
+		return nil
 	}
 	var msg string
 	if d.String("scope") == "series" || s.RRule == "" {
+		if err := remove(); err != nil {
+			return err
+		}
 		if err := m.app.Scheduler.CancelPrefix(e.Ctx, fmt.Sprintf("event:%d:", s.ID)); err != nil {
 			return err
 		}
@@ -1008,13 +1024,19 @@ func (m *Module) cancel(d discord.SlashCommandInteractionData, e *handler.Comman
 		msg = fmt.Sprintf("🗑️ Cancelled **%s**.", s.Name)
 	} else {
 		skipped := s.NextStart
+		// The next one first: if that fails, this one is still there.
 		if err := m.advance(e.Ctx, s); err != nil {
 			return err
 		}
+		removeErr := remove()
 		if s.Status == StatusEnded {
 			msg = fmt.Sprintf("🗑️ Cancelled the occurrence on %s. That was the last one, so the series has ended.", app.Timestamp(skipped, "F"))
 		} else {
 			msg = fmt.Sprintf("🗑️ Skipped %s. Next occurrence: %s.", app.Timestamp(skipped, "F"), app.Timestamp(s.NextStart, "F"))
+		}
+		if removeErr != nil {
+			m.app.Logger.Warn("delete skipped event", slog.Any("err", removeErr), slog.Int64("series", s.ID))
+			msg += "\n⚠️ I couldn't delete the skipped event from Discord. Please delete it there."
 		}
 	}
 	_, err = e.UpdateInteractionResponse(discord.MessageUpdate{Content: &msg})

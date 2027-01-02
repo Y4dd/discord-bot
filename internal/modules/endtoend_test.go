@@ -1100,7 +1100,20 @@ func testEventChanges(w *world) {
 	if s := series(); !s.NextStart.Equal(day.AddDate(0, 0, 14)) || len(w.inChannel(general)) != said {
 		w.t.Errorf("a reminder for a deleted event: %+v", s)
 	}
-	w.ok(owner, "/event cancel", obj{"event": 2, "scope": "next"})
+	skip := series().DiscordEventID.String()
+	w.full(func() { // it stays as it was, and trying again doesn't skip two
+		if w.run(owner, general, "/event cancel", obj{"event": 2, "scope": "next"}) == nil {
+			w.t.Error("skipped an occurrence without scheduling the next")
+		}
+	}, "INSERT ON jobs")
+	w.mu.Lock()
+	if w.native[skip] == nil {
+		w.t.Error("the event is gone, although skipping it failed")
+	}
+	w.mu.Unlock()
+	w.says(w.without("DELETE guilds/1000/scheduled-events/"+skip, func() string {
+		return w.ok(owner, "/event cancel", obj{"event": 2, "scope": "next"})
+	}), "delete it there")
 	time.Sleep(50 * time.Millisecond) // the bot hears about its own deletion, which must not skip another week
 	if s := series(); !s.NextStart.Equal(day.AddDate(0, 0, 21)) {
 		w.t.Errorf("cancelling one occurrence moved it to %v", s.NextStart)
@@ -1148,6 +1161,7 @@ func testEventChanges(w *world) {
 		w.due("event:2:end")
 		w.due("event:2:end")
 	}, "UPDATE ON event_series")
+	w.full(func() { w.due("event:2:end") }, "INSERT ON jobs WHEN NEW.key = 'event:2:end'")
 	w.mu.Lock()
 	if n := strings.Count(string(encode(w.native)), day.AddDate(0, 0, 35).Format("2006-01-02T15:04")); n != 0 {
 		w.t.Errorf("%d Discord events of failed attempts", n)
