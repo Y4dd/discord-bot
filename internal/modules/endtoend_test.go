@@ -292,6 +292,27 @@ func testModeration(w *world) {
 		return err == nil && n == 0
 	})
 	w.ok(owner, "/unban", obj{"user_id": member.id.String()})
+	// The disk is full: what happened in Discord can't be saved, but the moderator hears that it did happen.
+	for _, table := range []string{"mod_cases", "jobs"} {
+		if _, err := w.app.DB.Exec(`CREATE TRIGGER full_` + table + ` BEFORE INSERT ON ` + table + ` BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	if _, err := w.app.DB.Exec(`CREATE TRIGGER full_locks BEFORE DELETE ON channel_locks BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`); err != nil {
+		w.t.Fatal(err)
+	}
+	w.without("-", func() string { // nothing is refused, but the failures are logged
+		w.says(w.ok(owner, "/kick", obj{"user": member}), "Kicked <@12>.\\n⚠️ I couldn't save this as a case")
+		banned := w.ok(owner, "/ban", obj{"user": gone, "duration": "2m"})
+		w.says(banned, "Banned for 2m")
+		w.says(banned, "I won't lift it")
+		w.ok(owner, "/lock", nil)
+		w.says(w.ok(owner, "/unlock", nil), "Channel unlocked")
+		return ""
+	})
+	if _, err := w.app.DB.Exec(`DROP TRIGGER full_mod_cases; DROP TRIGGER full_jobs; DROP TRIGGER full_locks`); err != nil {
+		w.t.Fatal(err)
+	}
 	w.ok(owner, "/ban", obj{"user": gone})
 	w.ok(owner, "/unban", obj{"user_id": gone.id.String()})
 	w.refused(w.run(owner, general, "/unban", obj{"user_id": gone.id.String()}), "isn't banned")
