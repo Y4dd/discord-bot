@@ -89,27 +89,31 @@ func run() error {
 		logger.Warn("built with -tags nodave: voice connections will not work")
 	}
 
-	client, err := disgo.New(cfg.DiscordToken,
-		bot.WithLogger(logger),
-		bot.WithGatewayConfigOpts(gateway.WithIntents(
-			gateway.IntentGuilds,
-			gateway.IntentGuildMembers, // privileged: enable "Server Members Intent" in the developer portal
-			gateway.IntentGuildModeration,
-			gateway.IntentGuildMessages,
-			gateway.IntentMessageContent, // privileged: needed for starboard text and ticket transcripts
-			gateway.IntentGuildMessageReactions,
-			gateway.IntentGuildVoiceStates,
-			gateway.IntentGuildScheduledEvents,
-		)),
-		bot.WithCacheConfigOpts(cache.WithCaches(
-			cache.FlagGuilds, cache.FlagChannels, cache.FlagRoles, cache.FlagMembers, cache.FlagVoiceStates,
-		)),
-		bot.WithVoiceManagerConfigOpts(dave.VoiceOpts()...),
-		bot.WithEventListeners(router),
-		bot.WithEventListenerFunc(func(e *events.Ready) {
-			logger.Info("connected", slog.String("user", e.User.Username), slog.Int("guilds", len(e.Guilds)))
-		}),
-	)
+	var client *bot.Client
+	err = app.WaitForDiscord(ctx, logger, func() (err error) { // asks Discord for the gateway's address
+		client, err = disgo.New(cfg.DiscordToken,
+			bot.WithLogger(logger),
+			bot.WithGatewayConfigOpts(gateway.WithIntents(
+				gateway.IntentGuilds,
+				gateway.IntentGuildMembers, // privileged: enable "Server Members Intent" in the developer portal
+				gateway.IntentGuildModeration,
+				gateway.IntentGuildMessages,
+				gateway.IntentMessageContent, // privileged: needed for starboard text and ticket transcripts
+				gateway.IntentGuildMessageReactions,
+				gateway.IntentGuildVoiceStates,
+				gateway.IntentGuildScheduledEvents,
+			)),
+			bot.WithCacheConfigOpts(cache.WithCaches(
+				cache.FlagGuilds, cache.FlagChannels, cache.FlagRoles, cache.FlagMembers, cache.FlagVoiceStates,
+			)),
+			bot.WithVoiceManagerConfigOpts(dave.VoiceOpts()...),
+			bot.WithEventListeners(router),
+			bot.WithEventListenerFunc(func(e *events.Ready) {
+				logger.Info("connected", slog.String("user", e.User.Username), slog.Int("guilds", len(e.Guilds)))
+			}),
+		)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("create client: %w", err)
 	}
@@ -124,13 +128,16 @@ func run() error {
 	if cfg.DevGuildID != 0 {
 		guildIDs = []snowflake.ID{cfg.DevGuildID}
 	}
-	if err := handler.SyncCommands(client, commands, guildIDs); err != nil {
+	if err := app.WaitForDiscord(ctx, logger, func() error { return handler.SyncCommands(client, commands, guildIDs) }); err != nil {
 		return fmt.Errorf("sync commands: %w", err)
 	}
 	// Commands registered to one guild never show up in DMs. Add these one by one, because a
 	// global sync would delete every other global command.
 	for _, c := range dmCommands {
-		if _, err := client.Rest.CreateGlobalCommand(client.ApplicationID, c); err != nil {
+		if err := app.WaitForDiscord(ctx, logger, func() error {
+			_, err := client.Rest.CreateGlobalCommand(client.ApplicationID, c)
+			return err
+		}); err != nil {
 			return fmt.Errorf("register /%s: %w", c.CommandName(), err)
 		}
 	}
