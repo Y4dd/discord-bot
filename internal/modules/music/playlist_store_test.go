@@ -48,7 +48,7 @@ func TestPlaylistStore(t *testing.T) {
 	tracks := []Track{
 		{Title: "A", Playable: "a", Duration: time.Minute, Source: SourceYouTube},
 		{Title: "B", Playable: "b", Source: SourceSoundCloud},
-		{Title: "C", Playable: "c", Source: SourceSpotify},
+		{Title: "C", Playable: "c", Live: true, Source: SourceSpotify},
 	}
 	if n, err := s.Append(ctx, mine.ID, tracks, user); err != nil || n != 3 {
 		t.Fatalf("Append = %d, %v", n, err)
@@ -57,7 +57,7 @@ func TestPlaylistStore(t *testing.T) {
 		t.Fatalf("RemoveAt = %q, %v", title, err)
 	}
 	got, _ := s.Tracks(ctx, mine.ID)
-	if len(got) != 2 || got[0].Title != "A" || got[1].Title != "C" || got[0].Duration != time.Minute {
+	if len(got) != 2 || got[0].Title != "A" || got[1].Title != "C" || got[0].Live || !got[1].Live || got[0].Duration != time.Minute {
 		t.Fatalf("Tracks after remove = %+v", got)
 	}
 	// Positions stay contiguous: appending goes after C.

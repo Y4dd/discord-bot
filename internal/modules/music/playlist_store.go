@@ -137,7 +137,7 @@ func (s *PlaylistStore) Visible(ctx context.Context, userID, guildID snowflake.I
 
 func (s *PlaylistStore) Tracks(ctx context.Context, id int64) ([]Track, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, title, url, playable, duration_s, source, added_by FROM playlist_tracks WHERE playlist_id = ? ORDER BY position`, id)
+		`SELECT id, title, url, playable, duration_s, source, added_by, live FROM playlist_tracks WHERE playlist_id = ? ORDER BY position`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +147,7 @@ func (s *PlaylistStore) Tracks(ctx context.Context, id int64) ([]Track, error) {
 		var t Track
 		var dur, by int64
 		var src string
-		if err := rows.Scan(&t.ID, &t.Title, &t.URL, &t.Playable, &dur, &src, &by); err != nil {
+		if err := rows.Scan(&t.ID, &t.Title, &t.URL, &t.Playable, &dur, &src, &by, &t.Live); err != nil {
 			return nil, err
 		}
 		t.Duration, t.Source, t.Requester = time.Duration(dur)*time.Second, Source(src), snowflake.ID(by)
@@ -177,9 +177,9 @@ func (s *PlaylistStore) Append(ctx context.Context, id int64, tracks []Track, ad
 	now := time.Now().Unix()
 	for i, t := range tracks {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO playlist_tracks (playlist_id, position, title, url, playable, duration_s, source, added_by, added_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, count+i+1, t.Title, t.URL, t.Playable, int64(t.Duration.Seconds()), string(t.Source), int64(addedBy), now); err != nil {
+			`INSERT INTO playlist_tracks (playlist_id, position, title, url, playable, duration_s, source, added_by, added_at, live)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, count+i+1, t.Title, t.URL, t.Playable, int64(t.Duration.Seconds()), string(t.Source), int64(addedBy), now, t.Live); err != nil {
 			return 0, err
 		}
 	}
