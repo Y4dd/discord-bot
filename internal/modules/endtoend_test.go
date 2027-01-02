@@ -922,7 +922,7 @@ func testPlaylists(w *world) {
 }
 
 func testStarboard(w *world) {
-	star := func(channel snowflake.ID, content string, n int) {
+	star := func(channel snowflake.ID, content string, n int) obj {
 		m := w.chat(other, channel, content)
 		w.mu.Lock()
 		m["reactions"] = []any{obj{"count": n, "count_details": obj{}, "me": false, "emoji": obj{"id": nil, "name": "⭐"}, "burst_colors": []any{}}}
@@ -932,6 +932,7 @@ func testStarboard(w *world) {
 		g := events.GenericGuildMessageReaction{GenericEvent: events.NewGenericEvent(w.client, 0, 0), UserID: 11, ChannelID: channel, MessageID: id, GuildID: guildID,
 			Emoji: discord.PartialEmoji{Name: &name}}
 		w.client.EventManager.DispatchEvent(&events.GuildMessageReactionAdd{GenericGuildMessageReaction: &g})
+		return m
 	}
 	star(staffRoom, "secret plan", 9)
 	star(general, "not enough", 1)
@@ -942,6 +943,46 @@ func testStarboard(w *world) {
 		if s := string(encode(m)); strings.Contains(s, "secret") || strings.Contains(s, "not enough") {
 			w.t.Errorf("must not be on the starboard: %s", s)
 		}
+	}
+
+	onBoard := func(content string) (found []snowflake.ID) {
+		for _, m := range w.inChannel(board) {
+			if strings.Contains(string(encode(m)), content) {
+				found = append(found, m["id"].(snowflake.ID))
+			}
+		}
+		return found
+	}
+	event := func(m obj) *events.GenericGuildMessage {
+		return &events.GenericGuildMessage{GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID, ChannelID: general, MessageID: m["id"].(snowflake.ID)}
+	}
+	edit := func(m obj, content string) {
+		w.mu.Lock()
+		m["content"] = content
+		w.mu.Unlock()
+		w.client.EventManager.DispatchEvent(&events.GuildMessageUpdate{GenericGuildMessage: event(m)})
+	}
+	// The copy follows an edit, and goes when the message does.
+	m := star(general, "my adress", 2)
+	w.posted(board, "my adress")
+	edit(m, "my address")
+	w.eventually("the copy to be edited", func() bool { return len(onBoard("my address")) == 1 && len(onBoard("my adress")) == 0 })
+	w.client.EventManager.DispatchEvent(&events.GuildMessageDelete{GenericGuildMessage: event(m)})
+	w.eventually("the copy to be deleted", func() bool { return len(onBoard("my address")) == 0 })
+	// One that a moderator took off the starboard doesn't come back.
+	m = star(general, "rude", 2)
+	w.posted(board, "rude")
+	if err := w.client.Rest.DeleteMessage(board, onBoard("rude")[0]); err != nil {
+		w.t.Fatal(err)
+	}
+	name := "⭐"
+	for range 2 { // the first would have forgotten the post, the second added it again
+		w.client.EventManager.DispatchEvent(&events.GuildMessageReactionAdd{GenericGuildMessageReaction: &events.GenericGuildMessageReaction{
+			GenericEvent: events.NewGenericEvent(w.client, 0, 0), UserID: 11, ChannelID: general, MessageID: m["id"].(snowflake.ID), GuildID: guildID, Emoji: discord.PartialEmoji{Name: &name}}})
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := len(onBoard("rude")); n != 0 {
+		w.t.Errorf("a post taken off the starboard came back %d times", n)
 	}
 }
 
@@ -1040,7 +1081,17 @@ func testGiveawayOutage(w *world) {
 	w.due("giveaways.tell")
 	w.posted(general, "You won **Lamp**")
 
-	w.ok(owner, "/giveaway reroll", obj{"giveaway": draw("Chair")})
+	chair := draw("Chair")
+	outage(true)
+	w.ok(owner, "/giveaway reroll", obj{"giveaway": chair})
+	outage(false)
+	w.due("giveaways.tell")
+	said := w.inChannel(general)
+	if last := text(said[len(said)-1], "content"); !strings.Contains(last, "Reroll! 🎉 Congratulations") || !strings.Contains(last, "Chair") {
+		w.t.Errorf("after the outage: %s", last)
+	}
+
+	w.ok(owner, "/giveaway reroll", obj{"giveaway": draw("Desk")})
 	var waiting int
 	if err := w.app.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE type = 'giveaways.tell'`).Scan(&waiting); err != nil || waiting != 0 {
 		w.t.Errorf("%d old results are still going to be announced, %v", waiting, err)

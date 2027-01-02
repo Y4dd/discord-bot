@@ -278,6 +278,8 @@ Threshold is 2 from step 1.6.
 - [ ] 8.3 Remove a reaction → the starboard post updates to "⭐ 1" (it stays).
 - [ ] 8.3a Star a message in a channel that @everyone can't see, and one in an age-restricted channel → neither is posted.
 - [ ] 8.3b Star a message whose image is marked as a spoiler → posted without the image, with a note to jump to the message.
+- [ ] 8.3c Edit a message that is on the starboard → its post changes too. Delete the message → its post is gone.
+- [ ] 8.3d Delete a post from `#starboard` yourself, then add another ⭐ to the message → it doesn't come back.
 - [ ] 8.4 Other emoji reactions → no effect. Reactions on posts inside `#starboard` → ignored.
 - [ ] 8.5 `/config starboard channel:#starboard emoji:🔥` → now 🔥 counts instead of ⭐.
 
