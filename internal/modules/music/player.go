@@ -433,8 +433,7 @@ func (p *Player) startIdleTimer() {
 		idle := p.current == nil && !p.loading
 		p.mu.Unlock()
 		if idle {
-			p.say("👋 Left the voice channel after %s of inactivity.", app.FormatDuration(idleTimeout))
-			p.m.destroy(p.guildID)
+			p.m.leave(p, fmt.Sprintf("👋 Left the voice channel after %s of inactivity.", app.FormatDuration(idleTimeout)))
 		}
 	})
 }
@@ -454,8 +453,7 @@ func (p *Player) SetAlone(alone bool) {
 		return
 	}
 	p.aloneTimer = time.AfterFunc(aloneTimeout, func() {
-		p.say("👋 Left because everyone else left the voice channel.")
-		p.m.destroy(p.guildID)
+		p.m.leave(p, "👋 Left because everyone else left the voice channel.")
 	})
 }
 
@@ -492,7 +490,9 @@ func (p *Player) shutdown() {
 
 // ---- messages ----
 
-func (p *Player) say(format string, args ...any) {
+func (p *Player) say(format string, args ...any) { p.post(fmt.Sprintf(format, args...)) }
+
+func (p *Player) post(text string, components ...discord.LayoutComponent) {
 	p.mu.Lock()
 	ch := p.textChannel
 	p.mu.Unlock()
@@ -500,7 +500,7 @@ func (p *Player) say(format string, args ...any) {
 		return
 	}
 	_, _ = p.m.app.Client.Rest.CreateMessage(ch, discord.MessageCreate{
-		Content: fmt.Sprintf(format, args...), AllowedMentions: &discord.AllowedMentions{},
+		Content: text, Components: components, AllowedMentions: &discord.AllowedMentions{},
 	})
 }
 

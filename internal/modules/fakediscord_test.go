@@ -97,6 +97,8 @@ type world struct {
 	banned    map[snowflake.ID]bool
 	native    map[string]obj // scheduled events
 	calls     []string
+	original  obj // what the current interaction's answer is: a new message, or the one its button is on
+	last      obj // the newest answer, or the one edited last
 	modal     obj
 	choices   []any
 	replied   bool
@@ -363,7 +365,7 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		out := []obj{}
 		for _, m := range slices.Backward(w.messages) {
-			if m["channel_id"] == id(1) && (before == 0 || m["id"].(snowflake.ID) < before) && len(out) < limit {
+			if m["channel_id"] == id(1) && m["flags"] != float64(discord.MessageFlagEphemeral) && (before == 0 || m["id"].(snowflake.ID) < before) && len(out) < limit {
 				out = append(out, m)
 			}
 		}
@@ -476,9 +478,7 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		}
 		return 200, ev
 	case "PATCH webhooks token 5", "GET webhooks token 5", "DELETE webhooks token 5": // an interaction's response
-		i := len(w.messages) - 1
-		for ; i >= 0 && w.messages[i]["response"] != true; i-- {
-		}
+		i := slices.IndexFunc(w.messages, func(m obj) bool { return w.original != nil && m["id"] == w.original["id"] })
 		if i < 0 {
 			return missing(10008)
 		}
@@ -486,6 +486,7 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		case "PATCH":
 			w.checkMessage(body, false, files)
 			maps.Copy(w.messages[i], body)
+			w.last = w.messages[i]
 		case "DELETE":
 			w.messages = slices.Delete(w.messages, i, i+1)
 			return 204, nil
@@ -498,7 +499,7 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 			return 200, w.store(general, body, selfID)
 		}
 		m := w.store(general, body, selfID)
-		m["response"] = true
+		m["response"], w.last = true, m
 		return 200, m
 	}
 	w.t.Errorf("the fake Discord doesn't know %s %s", r.Method, strings.Join(p, "/"))
@@ -723,17 +724,21 @@ func (w *world) respond(kind discord.InteractionResponseType, body obj, channel 
 	switch kind {
 	case discord.InteractionResponseTypeCreateMessage:
 		w.checkMessage(body, true, 0)
-		w.store(channel, body, selfID)["response"] = true
+		w.original = w.store(channel, body, selfID)
+		w.original["response"] = true
+		w.last = w.original
 	case discord.InteractionResponseTypeDeferredCreateMessage:
 		if body == nil {
 			body = obj{}
 		}
-		w.store(channel, body, selfID)["response"] = true
+		w.original = w.store(channel, body, selfID)
+		w.original["response"] = true
+		w.last = w.original
 	case discord.InteractionResponseTypeUpdateMessage:
 		w.checkMessage(body, false, 0)
 		maps.Copy(message, body)
 	case discord.InteractionResponseTypeDeferredUpdateMessage:
-		message["response"] = true
+		w.original = message
 	case discord.InteractionResponseTypeAutocompleteResult:
 		w.choices = list(body, "choices")
 		if len(w.choices) > 25 {
@@ -847,12 +852,7 @@ func (w *world) refused(err error, want string) {
 func (w *world) answer() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, m := range slices.Backward(w.messages) {
-		if m["response"] == true {
-			return string(encode(m))
-		}
-	}
-	return ""
+	return string(encode(w.last))
 }
 
 func (w *world) complete(who *person, path, option string, typed any) []any {

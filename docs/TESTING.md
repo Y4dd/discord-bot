@@ -234,6 +234,8 @@ Leave it open to everyone for the rest of this section so the member can help te
 - [ ] 5.90a A song whose download breaks off partway continues from the same spot after a short gap (hard to cause by hand; the log says "stream broke off, resuming").
 - [ ] 5.90b Queue a YouTube playlist that has private or deleted videos → they are left out.
 - [ ] 5.91 Restart the bot while music plays → "I'm restarting, so the music stopped", and the now-playing message is gone.
+- [ ] 5.92 Once it is back, press **Bring back the queue** on that message → the interrupted song starts over and the rest follows. The button disappears.
+- [ ] 5.93 Leave the voice channel with songs queued → after 2 minutes the bot leaves, and its message has the same button.
 
 ---
 

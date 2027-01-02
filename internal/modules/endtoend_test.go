@@ -805,6 +805,34 @@ func testMusic(w *world) {
 	time.Sleep(200 * time.Millisecond) // for the messages still being posted
 	w.eventually("one now-playing message", func() bool { return w.panels() == 1 })
 	w.ok(member, "/queue clear", nil)
+
+	// Discord drops the connection, which ends the session. Its queue can be brought back, once.
+	for _, q := range []string{"one more", "and another"} {
+		w.ok(member, "/play", obj{"query": q})
+	}
+	w.client.EventManager.DispatchEvent(&events.Ready{GenericEvent: events.NewGenericEvent(w.client, 0, 0)})
+	w.posted(general, "Bring back the queue (3)")
+	w.refused(w.run(member, general, "/skip", nil), "Nothing is playing")
+	w.refused(w.click(other, "Bring back"), "voice channel")
+	msg, button := w.control("Bring back")
+	w.says(w.clickOK(member, "Bring back"), "brought back the queue")
+	if _, c := w.control("Bring back"); c != nil {
+		w.t.Error("the button is still there after use")
+	}
+	queue := w.ok(member, "/queue show", nil)
+	w.says(queue, "one more")
+	w.says(queue, "and another")
+	again := func() error {
+		return w.send(member, general, 3, obj{"custom_id": button["custom_id"], "component_type": 2}, msg)
+	}
+	w.refused(again(), "already brought back")
+	if _, err := w.app.DB.Exec(`INSERT INTO saved_queues VALUES (?, '[{"Title":"x","Playable":"http://127.0.0.1/x"}]')`, int64(guildID)); err != nil {
+		w.t.Fatal(err)
+	}
+	for range 2 { // when it can't be brought back, it is kept for another try
+		w.refused(again(), "no longer play")
+	}
+	w.ok(member, "/queue clear", nil)
 }
 
 func testPlaylists(w *world) {
