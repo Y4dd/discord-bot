@@ -3,7 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net"
 	"net/http"
+	"time"
 
 	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/rest"
@@ -38,4 +41,22 @@ func restStatus(err error) int {
 		return re.Response.StatusCode
 	}
 	return 0
+}
+
+// WaitForDiscord runs f, and runs it again for as long as Discord can't be reached. Exiting instead isn't safe at startup:
+// systemd stops restarting a service that fails 5 times in 10 seconds, such as when the server boots faster than the router.
+func WaitForDiscord(ctx context.Context, logger *slog.Logger, f func() error) error {
+	for delay := time.Second; ; delay = min(2*delay, time.Minute) {
+		err := f()
+		var offline net.Error // also what the HTTP client wraps its errors in
+		if err == nil || ctx.Err() != nil || !errors.As(err, &offline) && restStatus(err) < http.StatusInternalServerError {
+			return err
+		}
+		logger.Warn("can't reach Discord, trying again", slog.Any("err", err), slog.Duration("in", delay))
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(delay):
+		}
+	}
 }
