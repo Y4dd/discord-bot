@@ -152,6 +152,9 @@ func (m *Module) applySetup(_ discord.ButtonInteractionData, e *handler.Componen
 		}
 		// Saved one by one, so a failure later on doesn't lose track of a channel that was created.
 		if _, err := m.app.Settings.Update(e.Ctx, guildID, func(cfg *guildcfg.Settings) { s.set(cfg, created) }); err != nil {
+			if created != 0 { // the next /setup creates another
+				_ = e.Client().Rest.DeleteChannel(created)
+			}
 			return err
 		}
 		b.WriteString("✅ " + s.text + "\n")

@@ -83,6 +83,16 @@ func testSetup(w *world) {
 	w.ok(owner, "/timezone set", obj{"timezone": "Europe/London"})
 	w.says(w.ok(owner, "/setup", nil), "#mod-log")
 	w.refused(w.click(member, "recommended"), "Manage Server")
+	// If the settings can't be saved, the channels it made don't stay behind.
+	channels := len(w.channels)
+	w.full(func() {
+		if w.click(owner, "recommended") == nil {
+			w.t.Error("setup finished without saving")
+		}
+	}, "INSERT ON guild_settings WHEN NEW.data LIKE '%mod_log_channel\":\"_%'")
+	if n := len(w.channels); n != channels {
+		w.t.Errorf("setup left %d channels behind", n-channels)
+	}
 	w.says(w.clickOK(owner, "recommended"), "Setup finished")
 	s := w.settings()
 	if s.Timezone != "Europe/London" || s.WelcomeChannel != system || s.BirthdayChannel != system || !s.LevelingEnabled || s.WarnTimeoutAt != 3 {
@@ -1133,6 +1143,16 @@ func testEventChanges(w *world) {
 			}
 		}
 	}
+	// Each attempt that can't be saved takes back the Discord event it made.
+	w.full(func() {
+		w.due("event:2:end")
+		w.due("event:2:end")
+	}, "UPDATE ON event_series")
+	w.mu.Lock()
+	if n := strings.Count(string(encode(w.native)), day.AddDate(0, 0, 35).Format("2006-01-02T15:04")); n != 0 {
+		w.t.Errorf("%d Discord events of failed attempts", n)
+	}
+	w.mu.Unlock()
 	w.due("event:2:end")
 	if s := series(); !s.NextStart.Equal(day.AddDate(0, 0, 35)) {
 		w.t.Errorf("a stuck event didn't continue: %+v", s)
