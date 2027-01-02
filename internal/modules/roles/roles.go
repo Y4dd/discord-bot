@@ -445,10 +445,10 @@ func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.Com
 	}
 	if !p.Exclusive && !e.Message.Flags.Has(discord.MessageFlagEphemeral) {
 		// A panel from before choosing was private: bring it up to date, and ask again with the current roles selected.
-		if err := m.refresh(p); err != nil {
+		if err := m.offer(e, p); err != nil {
 			return err
 		}
-		return m.offer(e, p)
+		return m.refresh(p)
 	}
 	if err := e.DeferCreateMessage(true); err != nil {
 		return err

@@ -274,6 +274,7 @@ Threshold is 2 from step 1.6.
 
 - [ ] 9.1 `/giveaway start prize:Nitro duration:2m winners:1` → embed with an Enter button and an end time.
 - [ ] 9.2 Both accounts click Enter → "You're entered" and the entry count goes up. Clicking again → "You left", count down. Re-enter.
+- [ ] 9.2a Click Enter ten times quickly → every click gets an answer, and the count is right at the end.
 - [ ] 9.3 Restart the bot before it ends. After 2 minutes → message edits to "Ended" with a winner, the button is disabled, and a congratulations reply pings the winner.
 - [ ] 9.4 `/giveaway reroll giveaway:<it>` (`replace:` swaps a single winner) → a *different* winner (the other account), with a "Reroll!" announcement.
   (Only the current winners are excluded, so a second reroll may pick the first winner again.)

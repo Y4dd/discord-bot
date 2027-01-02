@@ -240,10 +240,12 @@ func (m *Module) enter(_ discord.ButtonInteractionData, e *handler.ComponentEven
 		}
 		msg = "You left the giveaway."
 	}
-	_, _ = e.Client().Rest.UpdateMessage(g.ChannelID, g.MessageID, discord.MessageUpdate{
-		Embeds: &[]discord.Embed{g.embed(m.entryCount(e.Ctx, g.ID))},
-	})
-	return e.CreateMessage(app.Ephemeral("%s", msg))
+	// Updating the count is the answer itself: Discord slows down other edits when many people enter at once.
+	if err := e.UpdateMessage(discord.MessageUpdate{Embeds: &[]discord.Embed{g.embed(m.entryCount(e.Ctx, g.ID))}}); err != nil {
+		return err
+	}
+	_, err = e.CreateFollowupMessage(app.Ephemeral("%s", msg))
+	return err
 }
 
 func (m *Module) runEnd(ctx context.Context, job scheduler.Job) error {

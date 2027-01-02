@@ -703,11 +703,12 @@ func (m *Module) rsvp(_ discord.ButtonInteractionData, e *handler.ComponentEvent
 			Content: app.Ptr(label + ".\n" + eventURL(s)), Embeds: &[]discord.Embed{m.seriesEmbed(e.Ctx, s)},
 		})
 	}
-	// Refresh the embed's RSVP list on the message the button belongs to.
-	_, _ = e.Client().Rest.UpdateMessage(e.Channel().ID(), e.Message.ID, discord.MessageUpdate{
-		Embeds: &[]discord.Embed{m.seriesEmbed(e.Ctx, s)},
-	})
-	return e.CreateMessage(app.Ephemeral("%s to **%s** on %s.", label, s.Name, app.Timestamp(s.NextStart, "F")))
+	// Updating the RSVP list is the answer itself: Discord slows down other edits when many people answer at once.
+	if err := e.UpdateMessage(discord.MessageUpdate{Embeds: &[]discord.Embed{m.seriesEmbed(e.Ctx, s)}}); err != nil {
+		return err
+	}
+	_, err = e.CreateFollowupMessage(app.Ephemeral("%s to **%s** on %s.", label, s.Name, app.Timestamp(s.NextStart, "F")))
+	return err
 }
 
 // ---- edit / cancel ----
