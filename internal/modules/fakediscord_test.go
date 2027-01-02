@@ -458,6 +458,8 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		}
 		delete(w.banned, id(3))
 		return 204, nil
+	case "GET guilds emojis 3":
+		return 200, []obj{{"id": "5050", "name": "kept"}}
 	case "GET guilds members 3":
 		after, _ := snowflake.Parse(r.URL.Query().Get("after"))
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
