@@ -258,6 +258,11 @@ func TestSettings(t *testing.T) {
 		t.Errorf("welcome_channel not cleared: %v", v)
 	}
 
+	c.want(200, "PATCH", guild+"/settings", `{"warn_timeout_minutes":0}`) // the field was emptied
+	if v := get()["warn_timeout_minutes"]; v != 60.0 {
+		t.Errorf("an empty timeout length became %v, want the 60 that is shown", v)
+	}
+
 	before := jsonString(get())
 	for _, bad := range []string{
 		`{"timezone":"Mars/Olympus"}`, `{"nope":1}`, `{"warn_timeout_at":9}`, `{"starboard_threshold":101}`,

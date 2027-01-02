@@ -225,6 +225,7 @@ Leave it open to everyone for the rest of this section so the member can help te
   and is still playing 3 minutes later (the old session's timers don't end it).
 - [ ] 5.90 `/play` from one text channel, then from another, and skip a few times quickly → only one now-playing message is left.
 - [ ] 5.90a A song whose download breaks off partway continues from the same spot after a short gap (hard to cause by hand; the log says "stream broke off, resuming").
+- [ ] 5.90b Queue a YouTube playlist that has private or deleted videos → they are left out.
 - [ ] 5.91 Restart the bot while music plays → "I'm restarting, so the music stopped", and the now-playing message is gone.
 
 ---

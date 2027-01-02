@@ -61,6 +61,7 @@ func (s *Server) getSettings(r *request) (any, error) {
 		"defaults": map[string]any{
 			"welcome_message": guildcfg.DefaultWelcomeMessage, "goodbye_message": guildcfg.DefaultGoodbyeMessage,
 			"starboard_emoji": guildcfg.DefaultStarboardEmoji, "starboard_threshold": guildcfg.DefaultStarboardThreshold,
+			"warn_timeout_minutes": guildcfg.DefaultWarnTimeoutMinutes,
 		},
 	}, nil
 }
@@ -113,6 +114,9 @@ func applyPatch(cur guildcfg.Settings, patch map[string]json.RawMessage) (guildc
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&next); err != nil {
 		return cur, app.Errorf("Some settings have an invalid value.")
+	}
+	if next.WarnTimeoutAt > 0 && next.WarnTimeoutMinutes == 0 {
+		next.WarnTimeoutMinutes = guildcfg.DefaultWarnTimeoutMinutes // what the empty field shows
 	}
 	next.Timezone = strings.TrimSpace(next.Timezone)
 	next.StarboardEmoji = strings.TrimSpace(next.StarboardEmoji)

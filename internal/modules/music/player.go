@@ -33,6 +33,7 @@ const (
 	aloneTimeout = 2 * time.Minute // nobody else in the channel
 	frameLength  = 20 * time.Millisecond
 	maxQueue     = 500
+	maxFails     = 5 // songs in a row that may fail before the rest of the queue isn't tried
 )
 
 // nextTrackID numbers queue entries, so the same song queued twice can be told apart.
@@ -68,6 +69,7 @@ type Player struct {
 	idleTimer   *time.Timer
 	aloneTimer  *time.Timer
 	destroyed   bool
+	fails       int // songs in a row that failed
 }
 
 var _ voice.OpusFrameProvider = (*Player)(nil)
@@ -163,8 +165,17 @@ func (p *Player) advance(prev *Track, why outcome) {
 		p.mu.Unlock()
 		return
 	}
+	if why == failed {
+		p.fails++
+	} else {
+		p.fails = 0
+	}
 	var next *Track
+	left := len(p.queue)
+	gaveUp := p.fails >= maxFails && left > 0 // YouTube refuses everything, say: don't post a warning for each song
 	switch {
+	case gaveUp:
+		p.fails = 0
 	case p.loop == LoopTrack && prev != nil && why == finished:
 		next = prev
 	default:
@@ -185,6 +196,9 @@ func (p *Player) advance(prev *Track, why outcome) {
 	if next == nil {
 		p.clearNowPlaying()
 		p.startIdleTimer()
+		if gaveUp {
+			p.say("⚠️ %d songs in a row failed, so I stopped. Songs still in the queue: %d. Add one to try again.", maxFails, left)
+		}
 		return
 	}
 	p.play(next, 0)
@@ -261,7 +275,9 @@ func (p *Player) Enqueue(tracks []*Track, playNext bool) (int, error) {
 	p.mu.Unlock()
 	if idle {
 		go p.advance(nil, finished)
-		return 0, nil
+		if pos == 1 { // otherwise songs left from before come first
+			return 0, nil
+		}
 	}
 	return pos, nil
 }

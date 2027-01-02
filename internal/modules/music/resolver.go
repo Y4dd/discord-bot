@@ -205,6 +205,9 @@ func (r *Resolver) ytdlpInfo(ctx context.Context, target string, src Source, ful
 	if info.Type == "playlist" || len(info.Entries) > 0 {
 		var tracks []Track
 		for _, e := range info.Entries {
+			if e.Title == "[Private video]" || e.Title == "[Deleted video]" { // YouTube keeps them in playlists
+				continue
+			}
 			if t, ok := toTrack(e); ok {
 				tracks = append(tracks, t)
 			}
