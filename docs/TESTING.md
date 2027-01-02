@@ -264,6 +264,7 @@ Threshold is 2 from step 1.6.
 - [ ] 8.2 React ⭐ from the second account → it's posted in `#starboard` with author, text, image, "⭐ 2" and a Jump button.
 - [ ] 8.3 Remove a reaction → the starboard post updates to "⭐ 1" (it stays).
 - [ ] 8.3a Star a message in a channel that @everyone can't see, and one in an age-restricted channel → neither is posted.
+- [ ] 8.3b Star a message whose image is marked as a spoiler → posted without the image, with a note to jump to the message.
 - [ ] 8.4 Other emoji reactions → no effect. Reactions on posts inside `#starboard` → ignored.
 - [ ] 8.5 `/config starboard channel:#starboard emoji:🔥` → now 🔥 counts instead of ⭐.
 
@@ -420,6 +421,7 @@ Needs `OLLAMA_SOCKET`. Wait 30 seconds between commands on the same account.
 - [ ] 17.5 Change a setting and save → `/config view` shows it.
 - [ ] 17.6 Sign in as the **member** account → no Moderation or Settings pages, and only shared servers are listed.
 - [ ] 17.6a Give the member a role with **Manage Server** below `Mod` → in Settings, `Mod` and higher roles aren't offered as reward or auto roles.
+- [ ] 17.6b Start a giveaway in a channel the member can't see → it isn't on their Events page, but it is on yours.
 - [ ] 17.7 Set `WEB_ALLOWED_USERS` to your ID and restart → the member account is refused.
 
 ---
