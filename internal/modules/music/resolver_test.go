@@ -78,3 +78,19 @@ esac
 		}
 	}
 }
+
+// A channel link gives the videos in its tabs, not the tabs.
+func TestResolveChannel(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "yt-dlp")
+	if err := os.WriteFile(script, []byte(`#!/bin/sh
+echo '{"_type":"playlist","entries":[
+{"_type":"playlist","title":"Videos","webpage_url":"https://www.youtube.com/@x/videos","entries":[{"_type":"url","title":"A","url":"https://youtu.be/a"},{"_type":"url","title":"B","url":"https://youtu.be/b"}]},
+{"_type":"playlist","title":"Shorts","webpage_url":"https://www.youtube.com/@x/shorts","entries":[{"_type":"url","title":"C","url":"https://youtu.be/c"}]}]}'
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tracks, isList, err := (&Resolver{ytdlp: script}).Resolve(context.Background(), "https://www.youtube.com/@x", false, 1)
+	if err != nil || !isList || len(tracks) != 3 || tracks[0].Title != "A" || tracks[2].Title != "C" {
+		t.Errorf("channel = %v, %v, %v", tracks, isList, err)
+	}
+}
