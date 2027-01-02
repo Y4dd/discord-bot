@@ -305,6 +305,16 @@ func testLeveling(w *world) {
 	if !slices.Contains(member.roles, reward) {
 		w.t.Error("no reward role")
 	}
+	w.mu.Lock()
+	member.roles = nil // they leave and come back
+	w.cacheMember(member)
+	w.mu.Unlock()
+	w.joins(member)
+	w.eventually("the reward and automatic roles of a returning member", func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return slices.Contains(member.roles, reward) && slices.Contains(member.roles, red)
+	})
 	w.refused(w.run(member, general, "/rank", obj{"user": w.people[selfID]}), "Bots don't earn XP")
 	for i := range 25 {
 		if _, err := w.app.DB.Exec(`INSERT INTO member_xp (guild_id, user_id, xp, messages) VALUES (?, ?, ?, 1)`, int64(guildID), 5000+i, i); err != nil {

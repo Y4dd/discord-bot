@@ -40,7 +40,7 @@ type Track struct {
 	URL       string // link shown to users
 	Playable  string
 	Duration  time.Duration
-	Live      bool // not stored in playlists
+	Live      bool
 	Source    Source
 	Requester snowflake.ID
 }

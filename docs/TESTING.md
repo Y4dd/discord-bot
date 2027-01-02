@@ -246,6 +246,7 @@ Leave it open to everyone for the rest of this section so the member can help te
 - [ ] 7.3 `/xp user:@member amount:200` → "now has … XP (level 1)", and they get `@Level 2` (reward for level 1).
 - [ ] 7.4 After a minute, member sends a message that crosses a level → "reached level N" in `#levels`.
 - [ ] 7.5 `/leaderboard` → ranked list with medals, and page buttons when there are more than fit. `/rank user:@<a bot>` → "Bots don't earn XP".
+- [ ] 7.5a Member leaves the server and rejoins → they get `@Level 2` back (not while `/config verify` is set).
 - [ ] 7.6 `/xp user:@member amount:-100000` → XP floors at 0, and the reward role is taken back.
 - [ ] 7.7 `/config leveling enabled:false` → messages no longer give XP. Turn it back on.
 
