@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
@@ -182,6 +183,9 @@ func TestMusic(t *testing.T) {
 		return ids, s.Rev
 	}
 	before, rev := queue()
+	for deadline := time.Now().Add(5 * time.Second); len(before) != 7 && time.Now().Before(deadline); before, rev = queue() {
+		time.Sleep(time.Millisecond) // the first song leaves the queue in the background
+	}
 	if len(before) != 7 {
 		t.Fatalf("queue has %d tracks, want 7", len(before))
 	}
