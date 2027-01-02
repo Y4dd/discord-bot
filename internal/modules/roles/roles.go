@@ -157,7 +157,7 @@ func (m *Module) prune(ctx context.Context, guildID snowflake.ID) error {
 		}
 		p, err := m.load(ctx, guildID, id)
 		if err == nil {
-			err = m.refresh(p)
+			err = m.refresh(p, 0)
 		}
 		errs = append(errs, err)
 	}
@@ -255,9 +255,27 @@ func (p *panel) menu(has []snowflake.ID) discord.StringSelectMenuComponent {
 		WithMinValues(0).WithMaxValues(maxValues)
 }
 
-// refresh re-renders the panel message after a change.
-func (m *Module) refresh(p *panel) error {
+// refresh re-renders the panel message after a change. Discord refuses all of it if one emoji was deleted since, so
+// then those are left out, except for the role being added: whoever adds it can pick another emoji.
+func (m *Module) refresh(p *panel, adding snowflake.ID) error {
 	_, components := p.message()
+	err := m.update(p, components)
+	if !app.IsInvalid(err) {
+		return err
+	}
+	emojis, listErr := m.app.Client.Rest.GetEmojis(p.GuildID)
+	if listErr != nil {
+		return err
+	}
+	shown := *p
+	shown.Options = slices.Clone(p.Options)
+	for i, o := range shown.Options {
+		e, ok := app.ParseEmoji(o.Emoji)
+		if ok && e.ID != 0 && o.RoleID != adding && !slices.ContainsFunc(emojis, func(x discord.Emoji) bool { return x.ID == e.ID }) {
+			shown.Options[i].Emoji = ""
+		}
+	}
+	_, components = shown.message()
 	return m.update(p, components)
 }
 
@@ -340,7 +358,7 @@ func (m *Module) add(d discord.SlashCommandInteractionData, e *handler.CommandEv
 	}
 	// Update the message before saving: if Discord refuses it (say, an emoji the bot can't use), a saved
 	// option would make every later change to this panel fail too.
-	if err := m.refresh(p); err != nil {
+	if err := m.refresh(p, role.ID); err != nil {
 		return err
 	}
 	if _, err := m.app.DB.ExecContext(e.Ctx,
@@ -369,7 +387,7 @@ func (m *Module) remove(d discord.SlashCommandInteractionData, e *handler.Comman
 	if p, err = m.load(e.Ctx, *e.GuildID(), p.ID); err != nil {
 		return err
 	}
-	if err := m.refresh(p); err != nil {
+	if err := m.refresh(p, 0); err != nil {
 		return err
 	}
 	return e.CreateMessage(app.Success("Removed %s from panel #%d.", role.Mention(), p.ID))
@@ -505,7 +523,7 @@ func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.Com
 		if err := m.offer(e, p); err != nil {
 			return err
 		}
-		return m.refresh(p)
+		return m.refresh(p, 0)
 	}
 	if err := e.DeferCreateMessage(true); err != nil {
 		return err

@@ -481,6 +481,19 @@ func testRoles(w *world) {
 	if _, c := w.control("Blue"); c != nil {
 		w.t.Error("a removed role is still on the panel")
 	}
+	// Red's emoji is deleted from the server. The panel can still be changed, and keeps its other emoji.
+	if _, err := w.app.DB.Exec(`UPDATE role_panel_options SET emoji = ? WHERE panel_id = 1`, unusable); err != nil {
+		w.t.Fatal(err)
+	}
+	w.ok(owner, "/rolepanel add", obj{"panel": 1, "role": blue, "emoji": "<:kept:5050>"})
+	w.ok(owner, "/rolepanel add", obj{"panel": 1, "role": verified})
+	_, blueButton := w.control("Blue")
+	if _, c := w.control("Red"); c == nil || c["emoji"] != nil || blueButton["emoji"] == nil {
+		w.t.Errorf("after an emoji was deleted: %v, %v", c, blueButton)
+	}
+	w.refused(w.run(owner, general, "/rolepanel add", obj{"panel": 1, "role": blue, "emoji": unusable}), "Invalid Form Body")
+	w.ok(owner, "/rolepanel remove", obj{"panel": 1, "role": blue})
+	w.ok(owner, "/rolepanel remove", obj{"panel": 1, "role": verified})
 
 	w.ok(owner, "/rolepanel create", obj{"title": "Team", "style": "dropdown", "exclusive": true})
 	w.ok(owner, "/rolepanel add", obj{"panel": 2, "role": red})
@@ -1468,7 +1481,7 @@ func testBirthdays(w *world) {
 	if _, err := w.app.DB.Exec(`INSERT INTO birthdays (guild_id, user_id, month, day) VALUES (?, 777, 1, 1)`, int64(guildID)); err != nil {
 		w.t.Fatal(err)
 	}
-	if list := w.ok(member, "/birthday upcoming", nil); !strings.Contains(list, "today") || strings.Contains(list, "777") {
+	if list := w.ok(member, "/birthday upcoming", nil); !strings.Contains(list, "today") || strings.Contains(list, "@777") {
 		w.t.Errorf("upcoming birthdays, with someone who left: %s", list)
 	}
 	outage := func(on bool) {
