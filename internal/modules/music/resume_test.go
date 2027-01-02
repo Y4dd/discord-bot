@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,9 +17,8 @@ import (
 	"github.com/Y4dd/jester/internal/config"
 )
 
-// A download that dies halfway is reported, though ffmpeg is happy with what it got.
-func TestBrokenDownloadIsAnError(t *testing.T) {
-	dir := t.TempDir()
+// oneFrame is a song of one frame, as ffmpeg gives it.
+func oneFrame() string {
 	var audio bytes.Buffer
 	for _, pkt := range []string{"OpusHead", "OpusTags", "frame"} {
 		audio.WriteString("OggS\x00\x00")
@@ -25,6 +26,86 @@ func TestBrokenDownloadIsAnError(t *testing.T) {
 		audio.Write([]byte{1, byte(len(pkt))})
 		audio.WriteString(pkt)
 	}
+	return audio.String()
+}
+
+// What yt-dlp found out about a song is used the next time, unless it doesn't work any more.
+func TestSavedInfo(t *testing.T) {
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	for name, content := range map[string]string{
+		"audio":  oneFrame(),
+		"ffmpeg": "#!/bin/sh\nexec cat\n",
+		"yt-dlp": `#!/bin/sh
+cd '` + dir + `'
+case " $* " in
+*" -J "*) echo lookup >>log; echo '{"title":"T","webpage_url":"song","v":1}'; exit ;;
+*" --load-info-json "*)
+	info=$(cat)
+	echo "saved $info" >>log
+	if [ -e expired ]; then rm expired; echo "ERROR: HTTP Error 403: Forbidden" >&2; exit 1; fi
+	if [ -e breaks ]; then rm breaks; cat audio; exit 1; fi ;;
+*) echo fresh >>log; echo '{"v":2}' >&2 ;;
+esac
+cat audio
+`,
+	} {
+		if err := os.WriteFile(path(name), []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := New(&app.App{Config: config.Config{YtDlpPath: path("yt-dlp"), FFmpegPath: path("ffmpeg")}})
+	play := func(source, want string) {
+		t.Helper()
+		_, err := os.Stat(path("breaks"))
+		breaks := err == nil
+		_ = os.Remove(path("log"))
+		s, err := m.startStream(t.Context(), source, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for range s.frames {
+			n++
+		}
+		log, _ := os.ReadFile(path("log"))
+		if got := strings.ReplaceAll(strings.TrimSpace(string(log)), "\n", ", "); got != want || n != 1 || (s.err != nil) != breaks {
+			t.Errorf("ran %q with %d frames, %v; want %q", got, n, s.err, want)
+		}
+	}
+	play("search", "fresh")
+	play("search", `saved {"v":2}`)
+	if _, _, err := m.resolver.Resolve(t.Context(), "https://youtu.be/x", false, 1); err != nil {
+		t.Fatal(err)
+	}
+	play("song", `saved {"title":"T","webpage_url":"song","v":1}`)
+	if err := os.WriteFile(path("expired"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	play("song", `saved {"title":"T","webpage_url":"song","v":1}, fresh`)
+	play("song", `saved {"v":2}`)
+	if err := os.WriteFile(path("breaks"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	play("song", `saved {"v":2}`) // breaks off halfway: the player carries on from there, which must not use the same again
+	play("song", "fresh")
+
+	var c infoCache
+	for i := range maxInfos + 5 {
+		c.put(strconv.Itoa(i), []byte("x"))
+	}
+	if len(c.infos) != maxInfos || c.get("0") != nil || c.get(strconv.Itoa(maxInfos+4)) == nil {
+		t.Errorf("kept %d, want the newest %d", len(c.infos), maxInfos)
+	}
+	c.infos["old"] = savedInfo{[]byte("x"), time.Now().Add(-2 * maxInfoAge)}
+	if c.get("old") != nil {
+		t.Error("used something from two hours ago")
+	}
+}
+
+// A download that dies halfway is reported, though ffmpeg is happy with what it got.
+func TestBrokenDownloadIsAnError(t *testing.T) {
+	dir := t.TempDir()
 	write := func(name, content string) string {
 		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
@@ -32,7 +113,7 @@ func TestBrokenDownloadIsAnError(t *testing.T) {
 		}
 		return path
 	}
-	data := write("audio", audio.String())
+	data := write("audio", oneFrame())
 	for exit, broken := range map[string]bool{"0": false, "1": true} {
 		m := New(&app.App{Config: config.Config{
 			YtDlpPath:  write("yt-dlp"+exit, "#!/bin/sh\ncat '"+data+"'\nexit "+exit+"\n"),

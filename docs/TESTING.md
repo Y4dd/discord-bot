@@ -215,7 +215,7 @@ Leave it open to everyone for the rest of this section so the member can help te
 - [ ] 5.9 `/nowplaying` → progress bar advancing.
 - [ ] 5.10 `/pause` → silence. `/pause` again → "Already paused". `/resume` → continues where it left off.
 - [ ] 5.11 `/seek position:1:30` → jumps (may take a few seconds). `/seek position:99:00` → "past the end".
-- [ ] 5.12 `/volume percent:30` → quieter after a short gap. `/volume percent:100` → back to normal.
+- [ ] 5.12 `/volume percent:30` → quieter within about a second. `/volume percent:100` → back to normal.
 - [ ] 5.13 `/skip` → the next track starts and the now-playing message is replaced.
 - [ ] 5.14 `/loop mode:Current track` → the track repeats when it ends. `/loop mode:Whole queue` → finished tracks go back to the end. `/loop mode:Off`.
 - [ ] 5.15 `/shuffle` → queue order changes. `/queue remove position:2` → that entry removed. `/queue remove position:999` → error.

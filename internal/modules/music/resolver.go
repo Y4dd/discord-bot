@@ -97,6 +97,7 @@ func Classify(input string) Classified {
 type Resolver struct {
 	ytdlp   string
 	spotify *spotify.Client // nil when not configured
+	infos   infoCache
 }
 
 func NewResolver(ytdlp, spotifyID, spotifySecret string) *Resolver {
@@ -225,6 +226,7 @@ func (r *Resolver) ytdlpInfo(ctx context.Context, target string, src Source, ful
 		return capTracks(tracks), nil
 	}
 	if t, ok := toTrack(info); ok {
+		r.infos.put(t.Playable, out) // it probably plays next
 		return []Track{t}, nil
 	}
 	return nil, errors.New("nothing playable found")

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -51,93 +52,195 @@ func ytdlpCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
 // startStream starts playing source (a page URL or "ytsearch1:<query>") from position seek.
 func (m *Module) startStream(parent context.Context, source string, seek time.Duration, volume int) (*audioStream, error) {
 	ctx, cancel := context.WithCancel(parent)
+	info := m.resolver.infos.get(source)
+	p, err := m.startPipeline(ctx, source, info, seek, volume)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	s := &audioStream{cancel: cancel, frames: make(chan []byte, 100)} // ~2s buffer
+	go func() {
+		defer close(s.frames)
+		for {
+			n, err := p.run(ctx, s.frames)
+			if err == nil || ctx.Err() != nil {
+				return
+			}
+			m.resolver.infos.forget(source)
+			if info == nil || n > 0 {
+				s.err = err
+				return
+			}
+			// What was saved about the song is out of date: look it up again.
+			info = nil
+			if p, s.err = m.startPipeline(ctx, source, nil, seek, volume); s.err != nil {
+				return
+			}
+		}
+	}()
+	return s, nil
+}
 
-	ytdlp := ytdlpCommand(ctx, m.app.Config.YtDlpPath,
-		"-f", "bestaudio/best", "--no-playlist",
+// pipeline is one run of yt-dlp and ffmpeg.
+type pipeline struct {
+	ytdlp, ffmpeg *exec.Cmd
+	out           io.Reader
+	ytdlpErr      *ytdlpOutput
+	ffmpegErr     *bytes.Buffer
+}
+
+// startPipeline uses info, what yt-dlp found out about source before, or if that is nil, has yt-dlp look it up and saves it.
+func (m *Module) startPipeline(ctx context.Context, source string, info []byte, seek time.Duration, volume int) (*pipeline, error) {
+	p := &pipeline{ytdlpErr: &ytdlpOutput{}, ffmpegErr: &bytes.Buffer{}}
+	args := []string{"-f", "bestaudio/best", "--no-playlist",
 		"--playlist-items", "1", // a link to a list, say an album on an artist's page, would play as one endless song
 		"--retry-sleep", "1", // without a pause all 10 tries fail within a second, and that part of the song is left out
-		"--no-warnings", "--quiet", "--no-part", "-o", "-", "--", source)
-	var ytdlpErr bytes.Buffer
-	ytdlp.Stderr = &ytdlpErr
+		"--no-warnings", "--quiet", "--no-part", "-o", "-"}
+	if info != nil {
+		args = append(args, "--load-info-json", "-")
+	} else {
+		args = append(args, "--no-simulate", "--print", "%()j", "--", source) // goes to stderr, as stdout is the audio
+		p.ytdlpErr.info = func(info []byte) { m.resolver.infos.put(source, info) }
+	}
+	p.ytdlp = ytdlpCommand(ctx, m.app.Config.YtDlpPath, args...)
+	p.ytdlp.Stderr = p.ytdlpErr
+	if info != nil {
+		p.ytdlp.Stdin = bytes.NewReader(info)
+	}
 
-	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-i", "pipe:0"}
+	args = []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-i", "pipe:0"}
 	if seek > 0 {
 		// Output-side seek: the input is a pipe, so ffmpeg decodes and discards up to the position.
 		args = append(args, "-ss", strconv.FormatFloat(seek.Seconds(), 'f', 2, 64))
 	}
 	args = append(args, opusOutputArgs(volume)...)
-	ffmpeg := exec.CommandContext(ctx, m.app.Config.FFmpegPath, args...)
-	var ffmpegErr bytes.Buffer
-	ffmpeg.Stderr = &ffmpegErr
+	p.ffmpeg = exec.CommandContext(ctx, m.app.Config.FFmpegPath, args...)
+	p.ffmpeg.Stderr = p.ffmpegErr
 
 	pr, pw, err := os.Pipe()
 	if err != nil {
-		cancel()
 		return nil, err
-	}
-	ytdlp.Stdout = pw
-	ffmpeg.Stdin = pr
-	stdout, err := ffmpeg.StdoutPipe()
-	if err != nil {
-		cancel()
-		pr.Close()
-		pw.Close()
-		return nil, err
-	}
-	if err := ffmpeg.Start(); err != nil {
-		cancel()
-		pr.Close()
-		pw.Close()
-		return nil, fmt.Errorf("start ffmpeg: %w", err)
-	}
-	if err := ytdlp.Start(); err != nil {
-		cancel()
-		pr.Close()
-		pw.Close()
-		_ = ffmpeg.Wait()
-		return nil, fmt.Errorf("start yt-dlp: %w", err)
 	}
 	// The children hold their own copies of the pipe ends.
-	pr.Close()
-	pw.Close()
+	defer pr.Close()
+	defer pw.Close()
+	p.ytdlp.Stdout = pw
+	p.ffmpeg.Stdin = pr
+	if p.out, err = p.ffmpeg.StdoutPipe(); err != nil {
+		return nil, err
+	}
+	if err := p.ffmpeg.Start(); err != nil {
+		return nil, fmt.Errorf("start ffmpeg: %w", err)
+	}
+	if err := p.ytdlp.Start(); err != nil {
+		_ = p.ffmpeg.Process.Kill()
+		_ = p.ffmpeg.Wait()
+		return nil, fmt.Errorf("start yt-dlp: %w", err)
+	}
+	return p, nil
+}
 
-	s := &audioStream{cancel: cancel, frames: make(chan []byte, 100)} // ~2s buffer
-	go func() {
-		defer close(s.frames)
-		r := newOggOpusReader(stdout)
-		frames := 0
-	loop:
-		for {
-			pkt, err := r.Next()
-			if err != nil {
-				if !errors.Is(err, io.EOF) && ctx.Err() == nil {
-					s.err = err
-				}
-				break
+// run passes on the audio until it ends, and returns how many frames there were.
+func (p *pipeline) run(ctx context.Context, out chan<- []byte) (frames int, err error) {
+	r := newOggOpusReader(p.out)
+	var readErr error
+loop:
+	for {
+		pkt, err := r.Next()
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				readErr = err
 			}
-			frames++
-			select {
-			case s.frames <- pkt:
-			case <-ctx.Done():
-				break loop
+			break
+		}
+		frames++
+		select {
+		case out <- pkt:
+		case <-ctx.Done():
+			break loop
+		}
+	}
+	// Always reap both processes (both are stopped on cancel).
+	ffErr := p.ffmpeg.Wait()
+	ytErr := p.ytdlp.Wait()
+	switch {
+	case readErr != nil:
+		return frames, readErr
+	case ytErr != nil && (frames == 0 || ffErr == nil): // ffmpeg takes a download that breaks off for the end of the song
+		return frames, fmt.Errorf("yt-dlp: %s", orDefault(lastLine(string(p.ytdlpErr.text)), ytErr.Error()))
+	case ffErr != nil:
+		return frames, fmt.Errorf("ffmpeg: %s", orDefault(lastLine(p.ffmpegErr.String()), ffErr.Error()))
+	case frames == 0:
+		return 0, errors.New("no audio was produced")
+	}
+	return frames, nil
+}
+
+// ytdlpOutput splits what yt-dlp writes to stderr into what it found out about the song, a first line of JSON, and errors.
+type ytdlpOutput struct {
+	info func([]byte) // nil once it was called
+	text []byte
+}
+
+func (o *ytdlpOutput) Write(p []byte) (int, error) {
+	o.text = append(o.text, p...)
+	if o.info != nil && o.text[0] == '{' {
+		if line, rest, ok := bytes.Cut(o.text, []byte("\n")); ok {
+			o.info(line)
+			o.info, o.text = nil, bytes.Clone(rest)
+		}
+	}
+	return len(p), nil
+}
+
+const (
+	maxInfos   = 20 // each can take up 700 KB
+	maxInfoAge = time.Hour
+)
+
+// infoCache keeps what yt-dlp found out about songs: looking it up takes about 7 seconds on YouTube, which every seek
+// and volume change would wait for.
+type infoCache struct {
+	mu    sync.Mutex
+	infos map[string]savedInfo
+}
+
+type savedInfo struct {
+	json []byte
+	at   time.Time
+}
+
+func (c *infoCache) get(source string) []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if i := c.infos[source]; time.Since(i.at) < maxInfoAge {
+		return i.json
+	}
+	return nil
+}
+
+func (c *infoCache) put(source string, json []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.infos == nil {
+		c.infos = map[string]savedInfo{}
+	}
+	c.infos[source] = savedInfo{json, time.Now()}
+	if len(c.infos) > maxInfos {
+		oldest := source
+		for k, i := range c.infos {
+			if i.at.Before(c.infos[oldest].at) {
+				oldest = k
 			}
 		}
-		// Always reap both processes (both are stopped on cancel).
-		ffErr := ffmpeg.Wait()
-		ytErr := ytdlp.Wait()
-		if ctx.Err() != nil || s.err != nil {
-			return
-		}
-		switch {
-		case ytErr != nil && (frames == 0 || ffErr == nil): // ffmpeg takes a download that breaks off for the end of the song
-			s.err = fmt.Errorf("yt-dlp: %s", orDefault(lastLine(ytdlpErr.String()), ytErr.Error()))
-		case ffErr != nil:
-			s.err = fmt.Errorf("ffmpeg: %s", orDefault(lastLine(ffmpegErr.String()), ffErr.Error()))
-		case frames == 0:
-			s.err = errors.New("no audio was produced")
-		}
-	}()
-	return s, nil
+		delete(c.infos, oldest)
+	}
+}
+
+func (c *infoCache) forget(source string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.infos, source)
 }
 
 func (s *audioStream) Close() {
