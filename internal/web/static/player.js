@@ -73,6 +73,20 @@ export class Session {
   }
 }
 
+/** The volume slider. Polls must leave it alone while it is held: not every browser focuses a slider that is touched. */
+function volumeSlider(session, show) {
+  const el = h("input", { type: "range", min: "0", max: "200", step: "5", "aria-label": "Volume",
+    oninput: () => { el.held = true; show?.(el.value); },
+    onchange: async () => { el.held = "sent"; await session.act(null, "volume", { volume: Number(el.value) }); el.held = false; } });
+  release(el, () => { if (el.held === true) el.held = false; });
+  return el;
+}
+
+/** Dragging a slider away and back to where it was sends no change event. */
+function release(slider, fn) {
+  for (const end of ["pointerup", "pointercancel"]) slider.addEventListener(end, () => setTimeout(fn, 100));
+}
+
 class Bar {
   constructor(session) {
     this.s = session;
@@ -89,12 +103,8 @@ class Bar {
     this.seek = h("input", { type: "range", min: "0", step: "1", "aria-label": "Position in the track",
       oninput: () => { this.seeking = true; this.elapsed.textContent = clock(this.seek.value); },
       onchange: async () => { this.seeking = "sent"; await session.act(null, "seek", { position: Number(this.seek.value) }); this.seeking = false; } });
-    this.volume = h("input", { type: "range", min: "0", max: "200", step: "5", "aria-label": "Volume",
-      oninput: () => { this.sliding = true; this.level.textContent = `${this.volume.value}%`; },
-      onchange: async () => { this.sliding = "sent"; await session.act(null, "volume", { volume: Number(this.volume.value) }); this.sliding = false; } });
-    // Dragging a slider away and back to where it was sends no change event.
-    for (const [slider, held] of [[this.seek, "seeking"], [this.volume, "sliding"]])
-      for (const end of ["pointerup", "pointercancel"]) slider.addEventListener(end, () => setTimeout(() => { if (this[held] === true) this[held] = false; }, 100));
+    release(this.seek, () => { if (this.seeking === true) this.seeking = false; });
+    this.volume = volumeSlider(session, (v) => { this.level.textContent = `${v}%`; });
     this.level = h("output", { class: "num" });
     this.el = h("footer", { class: "bar", hidden: true, "aria-label": "Player" }, this.now,
       h("div", { class: "transport" },
@@ -128,7 +138,7 @@ class Bar {
       c.title = s.blocked || c.getAttribute("aria-label");
     }
     this.seek.disabled = !!s.blocked || !t.duration;
-    if (!this.sliding) { this.volume.value = s.volume; this.level.textContent = `${s.volume}%`; }
+    if (!this.volume.held) { this.volume.value = s.volume; this.level.textContent = `${s.volume}%`; }
     this.tick();
   }
 
@@ -208,7 +218,7 @@ export class QueuePage {
     this.shuffle = iconButton("shuffle", "Shuffle the queue", (e) => session.act(e.currentTarget, "shuffle"));
     this.loop = h("select", { "aria-label": "Loop", onchange: () => session.act(this.loop, "loop", { mode: this.loop.value }) },
       h("option", { value: "off" }, "No loop"), h("option", { value: "queue" }, "Loop queue"), h("option", { value: "track" }, "Loop track"));
-    this.volume = h("input", { type: "range", min: "0", max: "200", step: "5", "aria-label": "Volume", onchange: () => session.act(this.volume, "volume", { volume: Number(this.volume.value) }) });
+    this.volume = volumeSlider(session);
     this.compact = h("div", { class: "row compact" }, this.shuffle, this.loop, icon("volume"), this.volume);
     this.add = addForm("Add to the queue", (b, v) => session.act(b, "play", v), true);
     sortable(this.list, (id, to) => session.act(null, "move", { id: Number(id), to }));
@@ -239,7 +249,7 @@ export class QueuePage {
     this.dedupe.hidden = this.clear.hidden = !!s.blocked;
     this.compact.hidden = !s.current || !!s.blocked;
     if (document.activeElement !== this.loop) this.loop.value = s.loop;
-    if (document.activeElement !== this.volume) this.volume.value = s.volume;
+    if (!this.volume.held) this.volume.value = s.volume;
 
     if (rerender) {
       refill(this.list, queue.map((t, i) => trackRow(t, i, { people, extra: " ", grip: !s.blocked, buttons: s.blocked ? [] : [

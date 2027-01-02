@@ -198,7 +198,9 @@ export async function settings(ctx) {
   const bar = h("div", { class: "savebar", hidden: true }, h("span", null, "You have unsaved changes."), h("div", { class: "row" },
     h("button", { type: "button", class: "btn", onclick: () => { changes = {}; draw(); } }, "Discard"),
     h("button", { type: "button", class: "btn primary", onclick: async (e) => {
+      body.inert = true; // what's changed while saving would be lost
       const out = await run(e.currentTarget, async () => ({ ...await api("PATCH", `${ctx.base}/settings`, changes), message: "Settings saved" }));
+      body.inert = false;
       if (out) { saved = out.settings; changes = {}; draw(); }
     } }, "Save changes")));
   ctx.dirty = () => Object.keys(changes).length > 0;
