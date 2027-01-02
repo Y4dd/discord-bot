@@ -133,6 +133,9 @@ func (m *Module) remove(_ discord.SlashCommandInteractionData, e *handler.Comman
 }
 
 func (m *Module) upcoming(_ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	if err := e.DeferCreateMessage(true); err != nil { // there can be many members to look up
+		return err
+	}
 	rows, err := m.app.DB.QueryContext(e.Ctx, `SELECT user_id, month, day FROM birthdays WHERE guild_id = ?`, int64(*e.GuildID()))
 	if err != nil {
 		return err
@@ -156,26 +159,36 @@ func (m *Module) upcoming(_ discord.SlashCommandInteractionData, e *handler.Comm
 		}
 		list = append(list, bd{snowflake.ID(uid), nextOccurrence(today, month, day)})
 	}
-	if len(list) == 0 {
-		return e.CreateMessage(app.Ephemeral("No birthdays saved yet. Add yours with `/birthday set`."))
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	slices.SortFunc(list, func(a, b bd) int { return a.next.Compare(b.next) })
 	var b strings.Builder
-	for i, x := range list {
-		if i == 15 {
+	shown := 0
+	for _, x := range list {
+		if shown == 15 {
 			break
 		}
+		// shortcut: one request for each member the bot hasn't seen, ask for all at once if this gets slow
+		if here, err := app.IsMember(e.Ctx, m.app.Client, *e.GuildID(), x.user); err != nil {
+			return err
+		} else if !here {
+			continue // kept for when they come back
+		}
+		shown++
 		when := x.next.Format("Jan 2")
 		if x.next.Equal(today) {
 			when = "**today** 🎉"
 		}
 		fmt.Fprintf(&b, "%s · %s\n", when, discord.UserMention(x.user))
 	}
-	return e.CreateMessage(discord.MessageCreate{
-		Embeds:          []discord.Embed{{Title: "🎂 Upcoming birthdays", Description: b.String(), Color: app.ColorInfo}},
-		AllowedMentions: &discord.AllowedMentions{},
-		Flags:           discord.MessageFlagEphemeral,
+	if shown == 0 {
+		b.WriteString("No birthdays saved yet. Add yours with `/birthday set`.")
+	}
+	_, err = e.UpdateInteractionResponse(discord.MessageUpdate{
+		Embeds: &[]discord.Embed{{Title: "🎂 Upcoming birthdays", Description: b.String(), Color: app.ColorInfo}},
 	})
+	return err
 }
 
 // nextOccurrence finds the next month/day on or after today (Feb 29 falls back to Feb 28 in non-leap years).
@@ -282,10 +295,18 @@ func (m *Module) announce(ctx context.Context, guildID snowflake.ID, cfg guildcf
 	for i, u := range present {
 		mentions[i] = discord.UserMention(u)
 		if cfg.BirthdayRole != 0 {
-			if err := m.app.Client.Rest.AddMemberRole(guildID, u, cfg.BirthdayRole, rest.WithReason("Birthday")); err == nil {
-				_, _ = m.app.Scheduler.Schedule(ctx, jobUnrole, time.Now().Add(24*time.Hour),
-					map[string]snowflake.ID{"guild_id": guildID, "user_id": u, "role_id": cfg.BirthdayRole},
-					scheduler.ScheduleOpts{GuildID: guildID, Key: fmt.Sprintf("birthday-role:%d:%d", guildID, u)})
+			err := m.app.Client.Rest.AddMemberRole(guildID, u, cfg.BirthdayRole, rest.WithReason("Birthday"))
+			if app.IsNotFound(err) || app.IsForbidden(err) { // trying again won't help, so congratulate them without it
+				m.app.Logger.Warn("birthday role", slog.Any("err", err), slog.String("guild", guildID.String()))
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if _, err := m.app.Scheduler.Schedule(ctx, jobUnrole, time.Now().Add(24*time.Hour),
+				map[string]snowflake.ID{"guild_id": guildID, "user_id": u, "role_id": cfg.BirthdayRole},
+				scheduler.ScheduleOpts{GuildID: guildID, Key: fmt.Sprintf("birthday-role:%d:%d", guildID, u)}); err != nil {
+				return err
 			}
 		}
 	}

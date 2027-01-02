@@ -1464,13 +1464,30 @@ func testBirthdays(w *world) {
 	now := time.Now().In(cfg.Loc())
 	w.refused(w.run(member, general, "/birthday set", obj{"month": 2, "day": 30}), "doesn't exist")
 	w.ok(member, "/birthday set", obj{"month": int(now.Month()), "day": now.Day()})
-	w.says(w.ok(member, "/birthday upcoming", nil), "today")
+	if _, err := w.app.DB.Exec(`INSERT INTO birthdays (guild_id, user_id, month, day) VALUES (?, 777, 1, 1)`, int64(guildID)); err != nil {
+		w.t.Fatal(err)
+	}
+	if list := w.ok(member, "/birthday upcoming", nil); !strings.Contains(list, "today") || strings.Contains(list, "777") {
+		w.t.Errorf("upcoming birthdays, with someone who left: %s", list)
+	}
+	outage := func(on bool) {
+		w.mu.Lock()
+		w.noRoles, w.logs = on, nil // the warning is expected
+		w.mu.Unlock()
+	}
+	before := len(w.inChannel(system))
+	outage(true)
 	for _, m := range w.mods {
 		if s, ok := m.(interface{ Start() error }); ok {
 			if err := s.Start(); err != nil {
 				w.t.Fatal(err)
 			}
 		}
+	}
+	w.due("birthdays.tick")
+	outage(false)
+	if n := len(w.inChannel(system)); n != before {
+		w.t.Error("congratulated without the birthday role, which would never follow")
 	}
 	w.due("birthdays.tick")
 	w.posted(system, "irthday")
@@ -1496,6 +1513,7 @@ func testBirthdays(w *world) {
 		w.t.Error("the birthday role stayed")
 	}
 	w.ok(member, "/birthday remove", nil)
+	w.says(w.ok(member, "/birthday upcoming", nil), "No birthdays")
 }
 
 func testRest(w *world) {
