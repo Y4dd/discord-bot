@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/disgoorg/disgo/rest"
@@ -28,6 +29,10 @@ func Explain(err error) Explained {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return Explained{Message: "That took too long and timed out.", Hint: "Please try again in a moment."}
+	}
+	var offline *url.Error // no answer at all. Not net.Error: a full disk is one too
+	if errors.As(err, &offline) {
+		return Explained{Message: "I couldn't get through, because the connection dropped.", Hint: "Try again in a minute."}
 	}
 	var re *rest.Error
 	if errors.As(err, &re) {

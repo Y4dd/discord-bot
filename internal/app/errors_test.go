@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/disgoorg/disgo/rest"
@@ -31,6 +34,9 @@ func TestExplain(t *testing.T) {
 		{"rate limited", restErr(429, 0, ""), "rate-limiting", false},
 		{"discord outage", restErr(502, 0, ""), "having problems", false},
 		{"timeout", fmt.Errorf("x: %w", context.DeadlineExceeded), "timed out", false},
+		{"offline", fmt.Errorf("x: %w", &url.Error{Op: "Get", URL: "https://discord.com", Err: syscall.ECONNREFUSED}), "connection dropped", false},
+		{"slow connection", &url.Error{Op: "Get", URL: "https://discord.com", Err: context.DeadlineExceeded}, "timed out", false},
+		{"full disk", &os.PathError{Op: "write", Path: "x", Err: syscall.ENOSPC}, "unexpected", true},
 		{"db busy", errors.New("database is locked (5) (SQLITE_BUSY)"), "database was busy", false},
 		{"unknown", errors.New("boom"), "unexpected", true},
 		{"unmapped discord error", restErr(400, 12345, "Something odd"), "Something odd", true},
