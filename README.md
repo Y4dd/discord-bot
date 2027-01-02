@@ -63,6 +63,7 @@ docker compose up -d
 ### Backups
 
 The bot snapshots its database once a day into `backups/` next to the database file and keeps the last 7.
+Before an update changes the database's layout, it also saves a copy there as `before-upgrade-from-N.db`.
 They live in the same volume as the database, so copy them elsewhere now and then:
 
 ```sh
