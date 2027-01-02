@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -1444,9 +1445,12 @@ func testGiveaways(w *world) {
 	if _, err := w.app.DB.Exec(`INSERT INTO giveaway_entries (giveaway_id, user_id) VALUES (3, ?)`, int64(gone.id)); err != nil {
 		w.t.Fatal(err)
 	}
+	if _, err := w.app.DB.Exec(`UPDATE jobs SET run_at = 0 WHERE type = 'giveaways.end'`); err != nil {
+		w.t.Fatal(err)
+	}
 	timer := make(chan struct{})
-	go func() { w.due("giveaways.end"); close(timer) }()
-	_ = w.run(owner, general, "/giveaway end", obj{"giveaway": 3}) // refused if the timer won
+	go func() { w.app.Scheduler.RunDue(context.Background()); close(timer) }() // finds nothing if the command won
+	_ = w.run(owner, general, "/giveaway end", obj{"giveaway": 3})             // refused if the timer won
 	<-timer
 	won := 0
 	for _, m := range w.inChannel(general) {
