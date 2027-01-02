@@ -606,7 +606,8 @@ func (m *Module) advance(ctx context.Context, s *Series) error {
 		return err // retried by the scheduler
 	}
 	s.DiscordEventID = ev.ID
-	if err := m.store.Save(ctx, s); err != nil {
+	if err := m.store.Save(ctx, s); err != nil { // the next attempt creates another
+		_ = m.app.Client.Rest.DeleteGuildScheduledEvent(s.GuildID, ev.ID)
 		return err
 	}
 	return m.scheduleOccurrence(ctx, s)
