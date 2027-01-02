@@ -3,6 +3,7 @@ package music
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -138,7 +139,8 @@ func TestPlaylistMove(t *testing.T) {
 		got := ""
 		for i, tr := range tracks {
 			got += tr.Title
-			if pos, _ := s.PositionOf(ctx, p.ID, tr.ID); pos != i+1 {
+			var pos int
+			if err := conn.QueryRow(`SELECT position FROM playlist_tracks WHERE id = ?`, int64(tr.ID)).Scan(&pos); err != nil || pos != i+1 {
 				t.Errorf("%s is at %d, want %d", tr.Title, pos, i+1)
 			}
 		}
@@ -148,5 +150,30 @@ func TestPlaylistMove(t *testing.T) {
 	}
 	if err := s.Move(ctx, p.ID, 9999, 1); err == nil {
 		t.Error("moving a missing track should fail")
+	}
+
+	// Several people change the playlist at once: each change hits the track that was meant.
+	tracks, _ := s.Tracks(ctx, p.ID) // DCAB
+	var wg sync.WaitGroup
+	for _, tr := range tracks[:2] {
+		wg.Go(func() {
+			if title, err := s.Remove(ctx, p.ID, tr.ID); err != nil || title != tr.Title {
+				t.Errorf("removed %q, %v; want %q", title, err, tr.Title)
+			}
+		})
+	}
+	wg.Go(func() {
+		for range 20 {
+			if err := s.Move(ctx, p.ID, tracks[3].ID, 1); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	wg.Wait()
+	if left, _ := s.Tracks(ctx, p.ID); len(left) != 2 || left[0].Title != "B" || left[1].Title != "A" {
+		t.Errorf("left with %v, want B and A", left)
+	}
+	if _, err := s.Remove(ctx, p.ID, tracks[0].ID); err == nil {
+		t.Error("removing a track twice should fail")
 	}
 }

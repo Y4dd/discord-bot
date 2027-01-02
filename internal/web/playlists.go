@@ -193,11 +193,7 @@ func (s *Server) removePlaylistTrack(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	pos, err := s.music.Playlists().PositionOf(r.Context(), p.ID, track)
-	if err != nil {
-		return nil, err
-	}
-	title, err := s.music.Playlists().RemoveAt(r.Context(), p.ID, pos)
+	title, err := s.music.Playlists().Remove(r.Context(), p.ID, track)
 	if err != nil {
 		return nil, err
 	}
