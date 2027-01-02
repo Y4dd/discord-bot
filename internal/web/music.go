@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/disgoorg/snowflake/v2"
@@ -58,7 +59,7 @@ func (s *Server) musicState(r *request) (any, error) {
 	}
 	var denied *app.UserError
 	if errors.As(err, &denied) {
-		out.Blocked = s.plain(r.guildID, denied.Msg)
+		out.Blocked = s.plain(r, denied.Msg)
 	} else if err != nil {
 		return nil, err
 	}
@@ -67,7 +68,7 @@ func (s *Server) musicState(r *request) (any, error) {
 	}
 
 	snap := p.Snapshot()
-	out.Active, out.Channel = true, s.channelName(p.Channel())
+	out.Active, out.Channel = true, strings.TrimPrefix(s.channelFor(r, p.Channel()), "#")
 	out.Position, out.Paused, out.Loading = snap.Position.Seconds(), snap.Paused, snap.Loading
 	out.Loop, out.Volume, out.LastAction, out.QueueLen = snap.Loop.String(), snap.Volume, snap.LastAction, len(snap.Queue)
 	var ids []snowflake.ID

@@ -424,9 +424,33 @@ func testEvents(w *world) {
 	}
 	w.says(w.answer(), "Event created")
 	w.says(w.answer(), "Daily")
-	w.refused(form(obj{"location": "x"}, obj{"title": "t", "start": "2020-01-01 10:00", "duration": "1h", "repeat": "none"}), "future")
-	w.refused(form(obj{"location": "x"}, obj{"title": "t", "start": "next friday", "duration": "1h", "repeat": "none"}), "")
-	w.refused(form(obj{"location": "x"}, obj{"title": "t", "start": tomorrow, "duration": "9d", "repeat": "none"}), "7 days")
+	// A mistake in the form is explained, and the form opens again with everything that was typed.
+	for want, values := range map[string]obj{
+		"future": {"title": "t", "start": "2020-01-01 10:00", "duration": "1h", "repeat": "none"},
+		"7 days": {"title": "t", "start": tomorrow, "duration": "9d", "repeat": "none"},
+		"name":   {"title": "  ", "start": tomorrow, "duration": "1h", "repeat": "none"},
+		"YYYY":   {"title": "Long story", "start": "next friday", "duration": "3h", "repeat": "weekly", "description": "Once upon a time"},
+	} {
+		if err := form(obj{"location": "x"}, values); err != nil {
+			w.t.Error(err)
+		}
+		w.says(w.answer(), want)
+		if err := w.click(owner, "Fix it"); err != nil {
+			w.t.Error(err)
+		}
+		for _, l := range list(w.modal, "components") {
+			c := l.(obj)["component"].(obj)
+			got, want := c["value"], values[text(c, "custom_id")]
+			for _, o := range list(c, "options") {
+				if o.(obj)["default"] == true {
+					got = o.(obj)["value"]
+				}
+			}
+			if got, want := fmt.Sprint(got), strings.TrimSpace(fmt.Sprint(want)); got != want && (got != "<nil>" || want != "") {
+				w.t.Errorf("the form opened again with %v = %q, want %q", c["custom_id"], got, want)
+			}
+		}
+	}
 	w.refused(w.run(owner, general, "/event create", obj{"location": "x", "custom_repeat": "FREQ=HOURLY"}), "")
 
 	w.clickOK(member, "/going")
@@ -497,7 +521,12 @@ func testEventChanges(w *world) {
 
 	w.refused(w.run(owner, general, "/event edit", obj{"event": 2, "start": "2020-01-01 10:00"}), "future")
 	w.refused(w.run(owner, general, "/event edit", obj{"event": 2, "location": "x"}), "external")
-	w.says(w.ok(owner, "/event edit", obj{"event": 2, "start": at(day.Add(time.Hour))}), "moved from")
+	w.refused(w.run(owner, general, "/event edit", obj{"event": 2, "name": " "}), "name")
+	announced := w.ok(owner, "/event edit", obj{"event": 2, "start": at(day.Add(time.Hour))})
+	w.says(announced, "moved from")
+	if strings.Contains(announced, `"flags":64`) {
+		w.t.Error("only the editor can see that the event moved")
+	}
 	if s := series(); !s.NextStart.Equal(day.Add(time.Hour)) || !s.DTStart.Equal(s.NextStart) || going() != 1 {
 		w.t.Errorf("after a new start: %+v, %d going", s, going())
 	}

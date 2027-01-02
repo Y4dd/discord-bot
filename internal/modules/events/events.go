@@ -38,6 +38,11 @@ const (
 	maxListed = 10
 )
 
+var (
+	errFormExpired = app.Errorf("This form expired. Please run `/event create` again.")
+	errNoName      = app.Errorf("An event needs a name.")
+)
+
 type Module struct {
 	app   *app.App
 	store *Store
@@ -58,7 +63,11 @@ type draft struct {
 	reminders  []int
 	announce   snowflake.ID
 	created    time.Time
+	typed      typed
 }
+
+// typed is what the user filled in, kept so a mistake doesn't make them type it all again.
+type typed struct{ title, start, duration, repeat, description string }
 
 func New(a *app.App) *Module {
 	return &Module{app: a, store: &Store{db: a.DB}, drafts: map[string]draft{}}
@@ -134,6 +143,7 @@ func (m *Module) Register(r handler.Router) {
 		}
 	})
 	r.Modal("/event-create/{nonce}", m.createSubmit)
+	r.ButtonComponent("/event-fix/{nonce}", m.createFix)
 	r.ButtonComponent("/event-rsvp/{series}/{occ}/{status}", m.rsvp)
 }
 
@@ -154,7 +164,8 @@ func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.Comman
 	if err != nil {
 		return err
 	}
-	dr := draft{tz: tz, reminders: []int{1440, 15}, announce: e.Channel().ID(), created: time.Now()}
+	dr := draft{tz: tz, reminders: []int{1440, 15}, announce: e.Channel().ID(),
+		typed: typed{duration: "1h", repeat: "none"}}
 	dr.tzSource = "your timezone"
 	if src == app.TZServer {
 		dr.tzSource = "server timezone. Set yours with /timezone set"
@@ -194,25 +205,33 @@ func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.Comman
 	}
 
 	nonce := e.ID().String()
+	m.keepDraft(nonce, dr)
+	return e.Modal(createForm(nonce, dr))
+}
+
+func (m *Module) keepDraft(nonce string, dr draft) {
+	dr.created = time.Now()
 	m.draftsMu.Lock()
+	defer m.draftsMu.Unlock()
 	for k, v := range m.drafts {
 		if time.Since(v.created) > draftTTL {
 			delete(m.drafts, k)
 		}
 	}
 	m.drafts[nonce] = dr
-	m.draftsMu.Unlock()
+}
 
+func createForm(nonce string, dr draft) discord.ModalCreate {
 	example := time.Now().In(mustLoc(dr.tz)).Add(48*time.Hour).Format("2006-01-02") + " 19:00"
 	modal := discord.NewModalCreate("/event-create/"+nonce, "Create event").
-		AddLabel("Title", discord.NewShortTextInput("title").WithMaxLength(100).WithRequired(true)).
-		AddComponents(discord.NewLabel("Start (YYYY-MM-DD HH:MM, 24h)", discord.NewShortTextInput("start").WithPlaceholder(example).WithRequired(true)).
+		AddLabel("Title", discord.NewShortTextInput("title").WithValue(dr.typed.title).WithMaxLength(100).WithRequired(true)).
+		AddComponents(discord.NewLabel("Start (YYYY-MM-DD HH:MM, 24h)", discord.NewShortTextInput("start").WithValue(dr.typed.start).WithPlaceholder(example).WithRequired(true)).
 			WithDescription(app.Truncate("In "+dr.tz+" ("+dr.tzSource+")", 100))).
-		AddLabel("Duration (e.g. 1h, 90m, 2h30m)", discord.NewShortTextInput("duration").WithValue("1h").WithRequired(true))
+		AddLabel("Duration (e.g. 1h, 90m, 2h30m)", discord.NewShortTextInput("duration").WithValue(dr.typed.duration).WithRequired(true))
 	if dr.customRule == "" {
-		modal = modal.AddLabel("Repeat", repeatMenu())
+		modal = modal.AddLabel("Repeat", repeatMenu(dr.typed.repeat))
 	}
-	return e.Modal(modal.AddLabel("Description", discord.NewParagraphTextInput("description").WithMaxLength(1000).WithRequired(false)))
+	return modal.AddLabel("Description", discord.NewParagraphTextInput("description").WithValue(dr.typed.description).WithMaxLength(1000).WithRequired(false))
 }
 
 // repeatOptions are the dropdown choices; values are NormalizeRecurrence presets.
@@ -235,60 +254,42 @@ func repeatChoices() []discord.ApplicationCommandOptionChoiceString {
 	return choices
 }
 
-func repeatMenu() discord.StringSelectMenuComponent {
+func repeatMenu(chosen string) discord.StringSelectMenuComponent {
 	opts := make([]discord.StringSelectMenuOption, len(repeatOptions))
 	for i, o := range repeatOptions {
-		opts[i] = discord.NewStringSelectMenuOption(o.label, o.value).WithDescription(o.desc).WithDefault(i == 0)
+		opts[i] = discord.NewStringSelectMenuOption(o.label, o.value).WithDescription(o.desc).WithDefault(o.value == chosen)
 	}
 	return discord.NewStringSelectMenu("repeat", "How often?", opts...).WithMinValues(1).WithMaxValues(1)
 }
 
 func (m *Module) createSubmit(e *handler.ModalEvent) error {
+	nonce := e.Vars["nonce"]
 	m.draftsMu.Lock()
-	dr, ok := m.drafts[e.Vars["nonce"]]
-	delete(m.drafts, e.Vars["nonce"])
+	dr, ok := m.drafts[nonce]
+	delete(m.drafts, nonce)
 	m.draftsMu.Unlock()
 	if !ok {
-		return app.Errorf("This form expired. Please run `/event create` again.")
+		return errFormExpired
 	}
-
-	loc := mustLoc(dr.tz)
-	start, err := ParseStart(e.Data.Text("start"), loc)
+	dr.typed = typed{title: strings.TrimSpace(e.Data.Text("title")), start: e.Data.Text("start"), duration: e.Data.Text("duration"),
+		repeat: "none", description: strings.TrimSpace(e.Data.Text("description"))}
+	if v := e.Data.StringValues("repeat"); len(v) > 0 {
+		dr.typed.repeat = v[0]
+	}
+	s, err := dr.series()
 	if err != nil {
-		return app.Errorf("%v", err)
+		m.keepDraft(nonce, dr)
+		// Discord doesn't let a form answer with a form, so a button opens it again.
+		return e.CreateMessage(discord.MessageCreate{
+			Embeds:     []discord.Embed{{Title: "Couldn't create the event", Description: app.Explain(err).Message, Color: app.ColorError}},
+			Components: []discord.LayoutComponent{discord.NewActionRow(discord.NewPrimaryButton("Fix it", "/event-fix/"+nonce))},
+			Flags:      discord.MessageFlagEphemeral,
+		})
 	}
-	if !start.After(time.Now().Add(time.Minute)) {
-		return app.Errorf("The start time must be in the future.")
-	}
-	dur, err := app.ParseDuration(e.Data.Text("duration"))
-	if err != nil {
-		return app.Errorf("Invalid duration: %v", err)
-	}
-	if dur > maxDuration {
-		return app.Errorf("Events can last at most 7 days.")
-	}
-	rule := dr.customRule
-	if rule == "" {
-		choice := "none"
-		if v := e.Data.StringValues("repeat"); len(v) > 0 {
-			choice = v[0]
-		}
-		if rule, err = NormalizeRecurrence(choice, start); err != nil {
-			return app.Errorf("%v", err)
-		}
-	}
-	if err := checkStart(rule, start); err != nil {
-		return err
-	}
+	s.GuildID, s.CreatorID = *e.GuildID(), e.User().ID
 
 	if err := e.DeferCreateMessage(false); err != nil {
 		return err
-	}
-	s := &Series{
-		GuildID: *e.GuildID(), Name: strings.TrimSpace(e.Data.Text("title")), Description: strings.TrimSpace(e.Data.Text("description")),
-		ChannelID: dr.channelID, Location: dr.location, Duration: dur, RRule: rule, TZ: dr.tz,
-		DTStart: start, NextStart: start, AnnounceChannel: dr.announce, PingRole: dr.pingRole,
-		Reminders: dr.reminders, CreatorID: e.User().ID,
 	}
 	ev, err := m.createDiscordEvent(s)
 	if err != nil {
@@ -308,6 +309,52 @@ func (m *Module) createSubmit(e *handler.ModalEvent) error {
 		Components: &[]discord.LayoutComponent{rsvpRow(s)},
 	})
 	return err
+}
+
+// createFix opens the form again with what was typed.
+func (m *Module) createFix(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
+	m.draftsMu.Lock()
+	dr, ok := m.drafts[e.Vars["nonce"]]
+	m.draftsMu.Unlock()
+	if !ok {
+		return errFormExpired
+	}
+	return e.Modal(createForm(e.Vars["nonce"], dr))
+}
+
+// series checks what was typed and turns it into an event.
+func (dr draft) series() (*Series, error) {
+	if dr.typed.title == "" {
+		return nil, errNoName
+	}
+	start, err := ParseStart(dr.typed.start, mustLoc(dr.tz))
+	if err != nil {
+		return nil, app.Errorf("%v", err)
+	}
+	if !start.After(time.Now().Add(time.Minute)) {
+		return nil, app.Errorf("The start time must be in the future.")
+	}
+	dur, err := app.ParseDuration(dr.typed.duration)
+	if err != nil {
+		return nil, app.Errorf("Invalid duration: %v", err)
+	}
+	if dur > maxDuration {
+		return nil, app.Errorf("Events can last at most 7 days.")
+	}
+	rule := dr.customRule
+	if rule == "" {
+		if rule, err = NormalizeRecurrence(dr.typed.repeat, start); err != nil {
+			return nil, app.Errorf("%v", err)
+		}
+	}
+	if err := checkStart(rule, start); err != nil {
+		return nil, err
+	}
+	return &Series{
+		Name: dr.typed.title, Description: dr.typed.description, ChannelID: dr.channelID, Location: dr.location,
+		Duration: dur, RRule: rule, TZ: dr.tz, DTStart: start, NextStart: start,
+		AnnounceChannel: dr.announce, PingRole: dr.pingRole, Reminders: dr.reminders,
+	}, nil
 }
 
 // checkStart makes sure the start itself is an occurrence (e.g. BYDAY=MO with a Tuesday start would skip it).
@@ -714,6 +761,10 @@ func (m *Module) rsvp(_ discord.ButtonInteractionData, e *handler.ComponentEvent
 // ---- edit / cancel ----
 
 func (m *Module) edit(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	// Both asking Discord and waiting for the lock can take longer than the 3 seconds there are to answer.
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
 	defer m.mu.Lock(*e.GuildID())()
 	s, err := m.seriesFromOption(e, d)
 	if err != nil {
@@ -733,7 +784,9 @@ func (m *Module) edit(d discord.SlashCommandInteractionData, e *handler.CommandE
 	update := discord.GuildScheduledEventUpdate{}
 	reschedule := false
 	if v, ok := d.OptString("name"); ok {
-		s.Name = strings.TrimSpace(v)
+		if s.Name = strings.TrimSpace(v); s.Name == "" {
+			return errNoName
+		}
 		update.Name = s.Name
 	}
 	if v, ok := d.OptString("description"); ok {
@@ -744,7 +797,9 @@ func (m *Module) edit(d discord.SlashCommandInteractionData, e *handler.CommandE
 		if s.ChannelID != 0 {
 			return app.Errorf("Location only applies to external events.")
 		}
-		s.Location = strings.TrimSpace(v)
+		if s.Location = strings.TrimSpace(v); s.Location == "" {
+			return app.Errorf("The location can't be empty.")
+		}
 		update.EntityMetaData = &discord.EntityMetaData{Location: s.Location}
 	}
 	if ch, ok := d.OptChannel("channel"); ok {
@@ -817,10 +872,13 @@ func (m *Module) edit(d discord.SlashCommandInteractionData, e *handler.CommandE
 	if err := m.save(e.Ctx, s, old, reschedule); err != nil {
 		return err
 	}
-	if moved {
-		return e.CreateMessage(m.movedMessage(e.Ctx, s, old))
+	if _, err := e.UpdateInteractionResponse(discord.MessageUpdate{
+		Content: app.Ptr("✅ Event updated."), Embeds: &[]discord.Embed{m.seriesEmbed(e.Ctx, s)},
+	}); err != nil || !moved {
+		return err
 	}
-	return e.CreateMessage(discord.MessageCreate{Content: "✅ Event updated.", Embeds: []discord.Embed{m.seriesEmbed(e.Ctx, s)}, Flags: discord.MessageFlagEphemeral})
+	_, err = e.CreateFollowupMessage(m.movedMessage(e.Ctx, s, old))
+	return err
 }
 
 // movedMessage tells everyone about a new start time. The RSVP buttons on earlier messages belong to the old one.
@@ -846,12 +904,12 @@ func (m *Module) save(ctx context.Context, s *Series, old time.Time, reschedule 
 }
 
 func (m *Module) cancel(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
 	defer m.mu.Lock(*e.GuildID())()
 	s, err := m.seriesFromOption(e, d)
 	if err != nil {
-		return err
-	}
-	if err := e.DeferCreateMessage(true); err != nil {
 		return err
 	}
 	if err := m.app.Client.Rest.DeleteGuildScheduledEvent(s.GuildID, s.DiscordEventID); err != nil && !app.IsNotFound(err) {
