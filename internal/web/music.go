@@ -229,7 +229,7 @@ func (s *Server) play(r *request, in musicActionJSON) (any, error) {
 	}
 	switch {
 	case res.IsPlaylist:
-		return message{fmt.Sprintf("Queued %d tracks", len(res.Tracks))}, nil
+		return message{"Queued " + res.Count()}, nil
 	case res.Position == 0:
 		return message{"Starting " + res.Tracks[0].Title}, nil
 	default:

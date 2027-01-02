@@ -282,7 +282,7 @@ func (m *Module) play(d discord.SlashCommandInteractionData, e *handler.CommandE
 	var msg string
 	switch {
 	case res.IsPlaylist:
-		msg = fmt.Sprintf("📃 Queued **%d tracks**.", len(tracks))
+		msg = fmt.Sprintf("📃 Queued **%s**.", res.Count())
 	case pos == 0:
 		msg = fmt.Sprintf("▶️ Starting %s", trackLink(tracks[0]))
 	default:

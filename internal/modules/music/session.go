@@ -54,6 +54,17 @@ type PlayResult struct {
 	Tracks     []*Track
 	IsPlaylist bool
 	Position   int // queue position of the first track; 0 = playing right away
+	Left       int // tracks that didn't fit in the queue
+}
+
+// Count says how many tracks were queued, and how many weren't.
+func (r *PlayResult) Count() string {
+	n := len(r.Tracks)
+	s := fmt.Sprintf("%d track%s", n, app.Plural(n))
+	if r.Left > 0 {
+		s += fmt.Sprintf(" (%d didn't fit, the queue holds %d)", r.Left, maxQueue)
+	}
+	return s
 }
 
 // PlayQuery resolves a link or search and queues the result.
@@ -71,7 +82,7 @@ func (m *Module) PlayQuery(ctx context.Context, r PlayRequest, query string, ful
 	switch p := m.player(r.GuildID); {
 	case p == nil:
 	case isPlaylist:
-		p.Note(fmt.Sprintf("📃 %s queued %d tracks", name, len(res.Tracks)))
+		p.Note(fmt.Sprintf("📃 %s queued %s", name, res.Count()))
 	case res.Position > 0:
 		p.Note("➕ " + name + " queued " + res.Tracks[0].Title)
 	}
@@ -115,8 +126,12 @@ func (m *Module) enqueue(ctx context.Context, r PlayRequest, tracks []Track) (*P
 	for i := range tracks {
 		res.Tracks[i] = &tracks[i]
 	}
-	res.Position, err = p.Enqueue(res.Tracks, r.Next)
-	return res, err
+	n, pos, err := p.Enqueue(res.Tracks, r.Next)
+	if err != nil {
+		return nil, err
+	}
+	res.Left, res.Tracks, res.Position = len(tracks)-n, res.Tracks[:n], pos
+	return res, nil
 }
 
 // ---- playlists ----
@@ -168,13 +183,14 @@ func (m *Module) CanEditServerPlaylists(ctx context.Context, guildID snowflake.I
 	return err == nil, err
 }
 
-// AddToPlaylist resolves a link or search and appends the result. Returns how many tracks were added.
-func (m *Module) AddToPlaylist(ctx context.Context, pl *Playlist, userID snowflake.ID, query string, fullPlaylist bool) (int, error) {
+// AddToPlaylist resolves a link or search and appends the result. Returns how many tracks were added, and how many were found.
+func (m *Module) AddToPlaylist(ctx context.Context, pl *Playlist, userID snowflake.ID, query string, fullPlaylist bool) (added, found int, err error) {
 	resolved, _, err := m.resolver.Resolve(ctx, query, fullPlaylist, userID)
 	if err != nil {
-		return 0, app.Errorf("Couldn't load that: %s", err.Error())
+		return 0, 0, app.Errorf("%s", capitalize(err.Error()))
 	}
-	return m.playlists.Append(ctx, pl.ID, resolved, userID)
+	added, err = m.playlists.Append(ctx, pl.ID, resolved, userID)
+	return added, len(resolved), err
 }
 
 // SessionTracks returns copies of the current track and, if withQueue, the queue behind it.

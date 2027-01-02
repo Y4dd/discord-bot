@@ -1,6 +1,7 @@
 package music
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ func testPlayer(t *testing.T, titles string) *Player {
 	for _, c := range titles {
 		tracks = append(tracks, &Track{Title: string(c), Playable: string(c)})
 	}
-	if _, err := p.Enqueue(tracks, false); err != nil {
+	if _, _, err := p.Enqueue(tracks, false); err != nil {
 		t.Fatal(err)
 	}
 	waitPlaying(t, p, titles[:1])
@@ -170,5 +171,52 @@ func TestStoppedPlayerStartsNoTimers(t *testing.T) {
 	p.startIdleTimer()
 	if p.aloneTimer != nil || p.idleTimer != nil {
 		t.Error("a timer of a finished session would end the next one")
+	}
+}
+
+// A list that is too long for the queue is added as far as it fits.
+func TestQueueTakesWhatFits(t *testing.T) {
+	p := testPlayer(t, "aB")
+	many := make([]*Track, maxQueue)
+	for i := range many {
+		many[i] = &Track{Title: "x", Playable: "x"}
+	}
+	if n, pos, err := p.Enqueue(many, false); n != maxQueue-1 || pos != 2 || err != nil {
+		t.Errorf("added %d at %d, %v; want %d at 2", n, pos, err, maxQueue-1)
+	}
+	if n := len(p.Snapshot().Queue); n != maxQueue {
+		t.Errorf("queue holds %d, want %d", n, maxQueue)
+	}
+	if _, _, err := p.Enqueue(many[:1], true); err == nil {
+		t.Error("a full queue took another song")
+	}
+	for left, want := range map[int]string{0: "1 track", 3: "1 track (3 didn't fit, the queue holds 500)"} {
+		if got := (&PlayResult{Tracks: many[:1], Left: left}).Count(); got != want {
+			t.Errorf("Count = %q, want %q", got, want)
+		}
+	}
+}
+
+// Changing the volume while a song is starting must not begin it where the song before it was.
+func TestVolumeWhileStarting(t *testing.T) {
+	p := testPlayer(t, "aB")
+	p.mu.Lock()
+	p.offset = 3 * time.Minute
+	p.mu.Unlock()
+	works, starting, release := p.m.openStream, make(chan struct{}), make(chan struct{})
+	p.m.openStream = func(ctx context.Context, source string, seek time.Duration, volume int) (*audioStream, error) {
+		if volume == 100 {
+			close(starting)
+			<-release
+		}
+		return works(ctx, source, seek, volume)
+	}
+	p.Skip()
+	<-starting
+	p.SetVolume(50)
+	waitPlaying(t, p, "B")
+	close(release)
+	if pos := p.Snapshot().Position; pos >= time.Minute {
+		t.Errorf("the next song began at %s", pos)
 	}
 }

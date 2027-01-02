@@ -51,7 +51,7 @@ func TestStopsAfterManyFailures(t *testing.T) {
 		for _, s := range sources {
 			tracks = append(tracks, &Track{Title: s, Playable: s})
 		}
-		if pos, err := p.Enqueue(tracks, false); err != nil || pos != wantPos {
+		if _, pos, err := p.Enqueue(tracks, false); err != nil || pos != wantPos {
 			t.Fatalf("position %d, %v; want %d", pos, err, wantPos)
 		}
 	}
