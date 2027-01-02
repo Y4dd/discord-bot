@@ -36,6 +36,7 @@ func TestParseDateTime(t *testing.T) {
 	now := time.Date(2026, 10, 25, 0, 30, 0, 0, berlin).UTC()
 	for in, want := range map[string]string{
 		"2026-11-20 19:30":    "2026-11-20 19:30",
+		"2026-11-20 at  7pm":  "2026-11-20 19:00",
 		"2026-10-24 19:30":    "2026-10-24 19:30", // callers say that it has passed
 		"19:30":               "2026-10-25 19:30",
 		"00:15":               "2026-10-26 00:15",
