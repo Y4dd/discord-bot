@@ -160,6 +160,9 @@ Start this early: the occurrence rollover takes a few minutes.
 **Manage**
 - [ ] 4.15 `/event info event:` → autocomplete lists events. Pick one → embed with RSVPs.
 - [ ] 4.16 `/event edit event:<daily> name:Renamed duration:5m reminders:none` → embed and Discord event update.
+- [ ] 4.16a `/event edit event:<daily> start:<another time>` → a public "moved from … to …" message whose RSVP buttons work, and earlier RSVPs are kept.
+- [ ] 4.16b In Discord's own Events list, edit the event's name and time → `/event info` shows them. Delete it there → a repeating event moves on to the next
+  occurrence, a one-off is gone from `/event list`.
 - [ ] 4.17 `/event cancel event:<daily> scope:Only the next occurrence` → "Skipped …, next occurrence …" and a new Discord event a day later.
 - [ ] 4.18 `/event cancel scope:The entire series` → cancelled, gone from `/event list` and the Discord Events list.
 - [ ] 4.19 Restart the bot between a reminder being scheduled and firing → it still fires.
@@ -224,6 +227,7 @@ Leave it open to everyone for the rest of this section so the member can help te
 - [ ] 6.4 `/rolepanel add role:@Admin Role` → refused (admin/mod permissions). `role:@Above Bot` → refused (above my role).
 - [ ] 6.5 `/rolepanel create title:Team style:Dropdown exclusive:true`, then add Red/Blue/Green → a dropdown that allows one choice.
 - [ ] 6.6 Member picks Blue → "Added Blue". Picks Green → "Added Green, Removed Blue". Clears the selection → removed.
+- [ ] 6.6a `/rolepanel create title:Any style:Dropdown` with two roles → a **Choose your roles** button opens a private menu with the roles you have already selected.
 - [ ] 6.7 `/rolepanel remove panel:<Colors> role:@Green` → button disappears.
 - [ ] 6.8 `/rolepanel delete panel:<Colors>` → message deleted.
 
@@ -236,7 +240,7 @@ Leave it open to everyone for the rest of this section so the member can help te
 - [ ] 7.3 `/xp user:@member amount:200` → "now has … XP (level 1)", and they get `@Level 2` (reward for level 1).
 - [ ] 7.4 After a minute, member sends a message that crosses a level → "reached level N" in `#levels`.
 - [ ] 7.5 `/leaderboard` → ranked list with medals, and page buttons when there are more than fit. `/rank user:@<a bot>` → "Bots don't earn XP".
-- [ ] 7.6 `/xp user:@member amount:-100000` → XP floors at 0.
+- [ ] 7.6 `/xp user:@member amount:-100000` → XP floors at 0, and the reward role is taken back.
 - [ ] 7.7 `/config leveling enabled:false` → messages no longer give XP. Turn it back on.
 
 ---

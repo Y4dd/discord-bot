@@ -40,6 +40,7 @@ const (
 type Module struct {
 	app   *app.App
 	store *Store
+	mu    app.GuildLocks // held by everything that changes a series, so changes never overwrite each other
 
 	draftsMu sync.Mutex
 	drafts   map[string]draft
@@ -95,7 +96,11 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 						seriesOpt("Event to edit"),
 						discord.ApplicationCommandOptionString{Name: "name", Description: "New name", MaxLength: app.Ptr(100)},
 						discord.ApplicationCommandOptionString{Name: "description", Description: "New description", MaxLength: app.Ptr(1000)},
+						discord.ApplicationCommandOptionString{Name: "start", Description: "New start, YYYY-MM-DD HH:MM in the event's timezone (repeats follow it)"},
 						discord.ApplicationCommandOptionString{Name: "duration", Description: "New duration, e.g. 1h30m"},
+						discord.ApplicationCommandOptionString{Name: "repeat", Description: "New repeat, counted from the next occurrence", Choices: repeatChoices()},
+						discord.ApplicationCommandOptionChannel{Name: "channel", Description: "New voice or stage channel",
+							ChannelTypes: []discord.ChannelType{discord.ChannelTypeGuildVoice, discord.ChannelTypeGuildStageVoice}},
 						discord.ApplicationCommandOptionString{Name: "location", Description: "New location (external events)", MaxLength: app.Ptr(100)},
 						discord.ApplicationCommandOptionRole{Name: "ping_role", Description: "New reminder ping role"},
 						discord.ApplicationCommandOptionString{Name: "reminders", Description: "New reminders, e.g. '1d, 1h' or 'none'"},
@@ -221,6 +226,14 @@ var repeatOptions = []struct{ value, label, desc string }{
 	{"yearly", "Yearly", "Every year on the start date"},
 }
 
+func repeatChoices() []discord.ApplicationCommandOptionChoiceString {
+	choices := make([]discord.ApplicationCommandOptionChoiceString, len(repeatOptions))
+	for i, o := range repeatOptions {
+		choices[i] = discord.ApplicationCommandOptionChoiceString{Name: o.label, Value: o.value}
+	}
+	return choices
+}
+
 func repeatMenu() discord.StringSelectMenuComponent {
 	opts := make([]discord.StringSelectMenuOption, len(repeatOptions))
 	for i, o := range repeatOptions {
@@ -263,15 +276,8 @@ func (m *Module) createSubmit(e *handler.ModalEvent) error {
 			return app.Errorf("%v", err)
 		}
 	}
-	if rule != "" {
-		// Make sure the start itself is an occurrence (e.g. BYDAY=MO with a Tuesday start would skip it).
-		r, err := Rule(rule, start)
-		if err != nil {
-			return app.Errorf("Invalid recurrence: %v", err)
-		}
-		if first := r.After(start, true); !first.Equal(start) {
-			return app.Errorf("The start time doesn't match the repeat rule. The first matching time would be %s.", app.Timestamp(first, "F"))
-		}
+	if err := checkStart(rule, start); err != nil {
+		return err
 	}
 
 	if err := e.DeferCreateMessage(false); err != nil {
@@ -303,6 +309,24 @@ func (m *Module) createSubmit(e *handler.ModalEvent) error {
 	return err
 }
 
+// checkStart makes sure the start itself is an occurrence (e.g. BYDAY=MO with a Tuesday start would skip it).
+func checkStart(rule string, start time.Time) error {
+	if rule == "" {
+		return nil
+	}
+	r, err := Rule(rule, start)
+	if err != nil {
+		return app.Errorf("Invalid recurrence: %v", err)
+	}
+	switch first := r.After(start, true); {
+	case first.IsZero():
+		return app.Errorf("The repeat rule has already ended by then.")
+	case !first.Equal(start):
+		return app.Errorf("The start time doesn't match the repeat rule. The first matching time would be %s.", app.Timestamp(first, "F"))
+	}
+	return nil
+}
+
 // createDiscordEvent creates the native scheduled event for s.NextStart.
 func (m *Module) createDiscordEvent(s *Series) (*discord.GuildScheduledEvent, error) {
 	end := s.NextEnd()
@@ -315,10 +339,7 @@ func (m *Module) createDiscordEvent(s *Series) (*discord.GuildScheduledEvent, er
 	}
 	if s.ChannelID != 0 {
 		create.ChannelID = s.ChannelID
-		create.EntityType = discord.ScheduledEventEntityTypeVoice
-		if ch, ok := m.app.Client.Caches.Channel(s.ChannelID); ok && ch.Type() == discord.ChannelTypeGuildStageVoice {
-			create.EntityType = discord.ScheduledEventEntityTypeStageInstance
-		}
+		create.EntityType = m.entityType(s.ChannelID)
 	} else {
 		create.EntityType = discord.ScheduledEventEntityTypeExternal
 		create.EntityMetaData = &discord.EntityMetaData{Location: s.Location}
@@ -331,6 +352,13 @@ func (m *Module) createDiscordEvent(s *Series) (*discord.GuildScheduledEvent, er
 		return nil, fmt.Errorf("create scheduled event: %w", err)
 	}
 	return ev, nil
+}
+
+func (m *Module) entityType(channelID snowflake.ID) discord.ScheduledEventEntityType {
+	if ch, ok := m.app.Client.Caches.Channel(channelID); ok && ch.Type() == discord.ChannelTypeGuildStageVoice {
+		return discord.ScheduledEventEntityTypeStageInstance
+	}
+	return discord.ScheduledEventEntityTypeVoice
 }
 
 func jobKey(seriesID int64, kind string) string { return fmt.Sprintf("event:%d:%s", seriesID, kind) }
@@ -388,6 +416,7 @@ func (m *Module) loadForJob(ctx context.Context, job scheduler.Job) (*Series, oc
 }
 
 func (m *Module) runStart(ctx context.Context, job scheduler.Job) error {
+	defer m.mu.Lock(job.GuildID)()
 	s, _, ok, err := m.loadForJob(ctx, job)
 	if !ok || err != nil {
 		return err
@@ -395,13 +424,16 @@ func (m *Module) runStart(ctx context.Context, job scheduler.Job) error {
 	// Voice/stage events must be started explicitly; external events too. Best effort.
 	status := discord.ScheduledEventStatusActive
 	if _, err := m.app.Client.Rest.UpdateGuildScheduledEvent(s.GuildID, s.DiscordEventID,
-		discord.GuildScheduledEventUpdate{Status: &status}); err != nil && !app.IsNotFound(err) {
+		discord.GuildScheduledEventUpdate{Status: &status}); app.IsNotFound(err) {
+		return m.advance(ctx, s, s.NextStart) // deleted in Discord while the bot was offline
+	} else if err != nil {
 		m.app.Logger.Warn("start scheduled event", slog.Any("err", err), slog.Int64("series", s.ID))
 	}
 	return nil
 }
 
 func (m *Module) runEnd(ctx context.Context, job scheduler.Job) error {
+	defer m.mu.Lock(job.GuildID)()
 	s, _, ok, err := m.loadForJob(ctx, job)
 	if !ok || err != nil {
 		return err
@@ -440,6 +472,14 @@ func (m *Module) advance(ctx context.Context, s *Series, after time.Time) error 
 }
 
 func (m *Module) runRemind(ctx context.Context, job scheduler.Job) error {
+	defer m.mu.Lock(job.GuildID)()
+	s, _, ok, err := m.loadForJob(ctx, job)
+	if ok && err == nil {
+		// Discord may have changed the event while the bot was offline.
+		if err := m.follow(ctx, s); err != nil {
+			return err
+		}
+	}
 	s, p, ok, err := m.loadForJob(ctx, job)
 	if !ok || err != nil || s.AnnounceChannel == 0 || time.Now().After(s.NextStart) { // too late to remind anyone
 		return err
@@ -629,10 +669,13 @@ func (m *Module) rsvp(_ discord.ButtonInteractionData, e *handler.ComponentEvent
 // ---- edit / cancel ----
 
 func (m *Module) edit(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	defer m.mu.Lock(*e.GuildID())()
 	s, err := m.seriesFromOption(e, d)
 	if err != nil {
 		return err
 	}
+	old := s.NextStart
+	underway := !old.After(time.Now())
 	update := discord.GuildScheduledEventUpdate{}
 	reschedule := false
 	if v, ok := d.OptString("name"); ok {
@@ -649,6 +692,43 @@ func (m *Module) edit(d discord.SlashCommandInteractionData, e *handler.CommandE
 		}
 		s.Location = strings.TrimSpace(v)
 		update.EntityMetaData = &discord.EntityMetaData{Location: s.Location}
+	}
+	if ch, ok := d.OptChannel("channel"); ok {
+		if s.ChannelID == 0 {
+			return app.Errorf("This event is at a location, not in a channel. Create a new event to move it into one.")
+		}
+		if underway {
+			return app.Errorf("This event is under way. Change its channel once it has ended.")
+		}
+		s.ChannelID = ch.ID
+		update.ChannelID, update.EntityType = &s.ChannelID, app.Ptr(m.entityType(s.ChannelID))
+	}
+	if v, ok := d.OptString("start"); ok {
+		start, err := ParseStart(v, s.Loc())
+		if err != nil {
+			return app.Errorf("%v", err)
+		}
+		if underway {
+			return app.Errorf("This event is under way. Change its start once it has ended.")
+		}
+		if !start.After(time.Now().Add(time.Minute)) {
+			return app.Errorf("The start time must be in the future.")
+		}
+		s.DTStart, s.NextStart = start, start
+		end := s.NextEnd()
+		update.ScheduledStartTime, update.ScheduledEndTime = &s.NextStart, &end
+		reschedule = true
+	}
+	if v, ok := d.OptString("repeat"); ok {
+		s.DTStart = s.NextStart
+		if s.RRule, err = NormalizeRecurrence(v, s.DTStartLocal()); err != nil {
+			return app.Errorf("%v", err)
+		}
+	}
+	if s.DTStart.Equal(s.NextStart) {
+		if err := checkStart(s.RRule, s.DTStartLocal()); err != nil {
+			return err
+		}
 	}
 	if v, ok := d.OptString("duration"); ok {
 		dur, err := app.ParseDuration(v)
@@ -677,18 +757,36 @@ func (m *Module) edit(d discord.SlashCommandInteractionData, e *handler.CommandE
 	if _, err := m.app.Client.Rest.UpdateGuildScheduledEvent(s.GuildID, s.DiscordEventID, update); err != nil && !app.IsNotFound(err) {
 		return fmt.Errorf("update scheduled event: %w", err)
 	}
-	if err := m.store.Save(e.Ctx, s); err != nil {
+	moved := !s.NextStart.Equal(old)
+	if err := m.save(e.Ctx, s, old, reschedule); err != nil {
 		return err
 	}
-	if reschedule {
-		if err := m.scheduleOccurrence(e.Ctx, s); err != nil {
-			return err
-		}
+	if moved {
+		// For everyone: the RSVP buttons on earlier messages belong to the old time.
+		return e.CreateMessage(discord.MessageCreate{
+			Content: fmt.Sprintf("📅 **%s** moved from %s to %s.", s.Name, app.Timestamp(old, "F"), app.Timestamp(s.NextStart, "F")),
+			Embeds:  []discord.Embed{m.seriesEmbed(e.Ctx, s)}, Components: []discord.LayoutComponent{rsvpRow(s)},
+			AllowedMentions: &discord.AllowedMentions{},
+		})
 	}
 	return e.CreateMessage(discord.MessageCreate{Content: "✅ Event updated.", Embeds: []discord.Embed{m.seriesEmbed(e.Ctx, s)}, Flags: discord.MessageFlagEphemeral})
 }
 
+// save stores a changed series whose occurrence used to start at old.
+func (m *Module) save(ctx context.Context, s *Series, old time.Time, reschedule bool) error {
+	if !s.NextStart.Equal(old) {
+		if err := m.store.MoveRSVPs(ctx, s.ID, old, s.NextStart); err != nil {
+			return err
+		}
+	}
+	if err := m.store.Save(ctx, s); err != nil || !reschedule {
+		return err
+	}
+	return m.scheduleOccurrence(ctx, s)
+}
+
 func (m *Module) cancel(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	defer m.mu.Lock(*e.GuildID())()
 	s, err := m.seriesFromOption(e, d)
 	if err != nil {
 		return err

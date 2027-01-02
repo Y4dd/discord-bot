@@ -423,16 +423,21 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		maps.Copy(ev, body)
 		w.native[fmt.Sprint(ev["id"])] = ev
 		return 200, ev
-	case "PATCH guilds scheduled-events 4", "DELETE guilds scheduled-events 4":
+	case "GET guilds scheduled-events 4", "PATCH guilds scheduled-events 4", "DELETE guilds scheduled-events 4":
 		ev := w.native[p[3]]
 		if ev == nil {
 			return missing(10070)
 		}
 		if r.Method == "DELETE" {
-			delete(w.native, p[3])
+			w.removeEvent(p[3])
 			return 204, nil
 		}
-		maps.Copy(ev, body)
+		if r.Method == "PATCH" {
+			if body["scheduled_start_time"] != nil && ev["status"] != 1 {
+				w.t.Error("Discord refuses to move an event that has started")
+			}
+			w.changeEvent(p[3], body)
+		}
 		return 200, ev
 	case "PATCH webhooks token 5", "GET webhooks token 5", "DELETE webhooks token 5": // an interaction's response
 		i := len(w.messages) - 1
@@ -457,6 +462,27 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 	}
 	w.t.Errorf("the fake Discord doesn't know %s %s", r.Method, strings.Join(p, "/"))
 	return 500, obj{"message": "unknown route"}
+}
+
+// changeEvent and removeEvent change a Discord event and tell the bot, whoever did it.
+func (w *world) changeEvent(id string, body obj) {
+	maps.Copy(w.native[id], body)
+	ev := w.event(id)
+	go w.client.EventManager.DispatchEvent(&events.GuildScheduledEventUpdate{GenericGuildScheduledEvent: ev})
+}
+
+func (w *world) removeEvent(id string) {
+	ev := w.event(id)
+	delete(w.native, id)
+	go w.client.EventManager.DispatchEvent(&events.GuildScheduledEventDelete{GenericGuildScheduledEvent: ev})
+}
+
+func (w *world) event(id string) *events.GenericGuildScheduledEvent {
+	ev := &events.GenericGuildScheduledEvent{GenericEvent: events.NewGenericEvent(w.client, 0, 0)}
+	if err := json.Unmarshal(encode(w.native[id]), &ev.GuildScheduled); err != nil {
+		w.t.Error(err)
+	}
+	return ev
 }
 
 func (p *person) json() obj {

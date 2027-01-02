@@ -71,9 +71,9 @@ func (st *Store) Create(ctx context.Context, s *Series) error {
 
 func (st *Store) Save(ctx context.Context, s *Series) error {
 	_, err := st.db.ExecContext(ctx,
-		`UPDATE event_series SET name = ?, description = ?, channel_id = ?, location = ?, duration_s = ?, next_start = ?,
+		`UPDATE event_series SET name = ?, description = ?, channel_id = ?, location = ?, duration_s = ?, rrule = ?, dtstart = ?, next_start = ?,
 		   discord_event_id = ?, ping_role_id = ?, reminders = ?, status = ? WHERE id = ?`,
-		s.Name, s.Description, int64(s.ChannelID), s.Location, int64(s.Duration.Seconds()), s.NextStart.Unix(),
+		s.Name, s.Description, int64(s.ChannelID), s.Location, int64(s.Duration.Seconds()), s.RRule, s.DTStart.Unix(), s.NextStart.Unix(),
 		int64(s.DiscordEventID), int64(s.PingRole), joinInts(s.Reminders), s.Status, s.ID)
 	return err
 }
@@ -84,6 +84,22 @@ func (st *Store) Get(ctx context.Context, id int64) (*Series, error) {
 		return nil, err
 	}
 	return &list[0], nil
+}
+
+// ByDiscordEvent finds the active series whose current occurrence is the given Discord event.
+func (st *Store) ByDiscordEvent(ctx context.Context, guildID, eventID snowflake.ID) (*Series, error) {
+	list, err := st.query(ctx, ` WHERE guild_id = ? AND discord_event_id = ? AND status = 'active'`, int64(guildID), int64(eventID))
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	return &list[0], nil
+}
+
+// MoveRSVPs keeps everyone's answer when an occurrence gets a new start time.
+func (st *Store) MoveRSVPs(ctx context.Context, seriesID int64, from, to time.Time) error {
+	_, err := st.db.ExecContext(ctx, `UPDATE OR REPLACE event_rsvps SET occurrence = ? WHERE series_id = ? AND occurrence = ?`,
+		to.Unix(), seriesID, from.Unix())
+	return err
 }
 
 // GetInGuild loads a series only if it belongs to guildID.

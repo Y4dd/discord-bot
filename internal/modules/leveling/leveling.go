@@ -264,5 +264,19 @@ func (m *Module) adjust(d discord.SlashCommandInteractionData, e *handler.Comman
 	cfg, _ := m.app.Settings.Get(e.Ctx, *e.GuildID())
 	level, _, _ := LevelFromXP(xp)
 	m.applyRewards(*e.GuildID(), user.ID, level, cfg.LevelRewards)
+	if member, ok := d.OptMember("user"); ok && amount < 0 {
+		earned := map[snowflake.ID]bool{} // one role can be the reward for several levels
+		for lvl, role := range cfg.LevelRewards {
+			earned[role] = earned[role] || lvl <= level
+		}
+		for role, ok := range earned {
+			if ok || !slices.Contains(member.RoleIDs, role) {
+				continue
+			}
+			if err := m.app.Client.Rest.RemoveMemberRole(*e.GuildID(), user.ID, role, rest.WithReason("Below the reward's level")); err != nil {
+				m.app.Logger.Warn("remove level reward", slog.Any("err", err), slog.String("role", role.String()))
+			}
+		}
+	}
 	return e.CreateMessage(app.Success("%s now has %d XP (level %d).", user.Mention(), xp, level))
 }

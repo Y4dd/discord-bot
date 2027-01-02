@@ -21,6 +21,7 @@ import (
 const (
 	jobUnban       = "moderation.unban"
 	maxTimeout     = 28 * 24 * time.Hour
+	purgeMaxPages  = 10                  // of 100 messages, searched for one user's messages
 	purgeMaxAge    = 14 * 24 * time.Hour // Discord rejects bulk deletes of older messages
 	defaultReason  = "No reason provided"
 	warningsToShow = 15
@@ -82,8 +83,8 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 			reasonOpt(false)),
 		cmd("untimeout", "Remove a member's timeout", discord.PermissionModerateMembers, userOpt("Member"), reasonOpt(false)),
 		cmd("purge", "Bulk delete recent messages", discord.PermissionManageMessages,
-			discord.ApplicationCommandOptionInt{Name: "amount", Description: "Messages to scan (1-100)", Required: true, MinValue: app.Ptr(1), MaxValue: app.Ptr(100)},
-			discord.ApplicationCommandOptionUser{Name: "user", Description: "Only delete messages from this user"}),
+			discord.ApplicationCommandOptionInt{Name: "amount", Description: "How many to delete (1-100)", Required: true, MinValue: app.Ptr(1), MaxValue: app.Ptr(100)},
+			discord.ApplicationCommandOptionUser{Name: "user", Description: "Only delete this user's messages (looks back up to 1,000)"}),
 		cmd("slowmode", "Set channel slowmode", discord.PermissionManageChannels,
 			discord.ApplicationCommandOptionString{Name: "interval", Description: "e.g. 5s, 1m, 2h, or 'off'", Required: true}),
 		cmd("lock", "Prevent @everyone from sending messages here", discord.PermissionManageChannels, reasonOpt(false)),
@@ -507,23 +508,38 @@ func (m *Module) purge(d discord.SlashCommandInteractionData, e *handler.Command
 		return err
 	}
 	channelID := e.Channel().ID()
-	msgs, err := e.Client().Rest.GetMessages(channelID, 0, 0, 0, d.Int("amount"))
-	if err != nil {
-		return fmt.Errorf("fetch messages: %w", err)
-	}
+	amount := d.Int("amount")
 	filterUser, byUser := d.OptUser("user")
 	cutoff := time.Now().Add(-purgeMaxAge + time.Minute)
-	var ids []snowflake.ID
-	skippedOld := 0
-	for _, msg := range msgs {
-		if byUser && msg.Author.ID != filterUser.ID {
-			continue
+	pages, pageSize := 1, amount
+	if byUser { // look further back, until there are enough of theirs
+		pages, pageSize = purgeMaxPages, 100
+	}
+	var (
+		ids        []snowflake.ID
+		skippedOld int
+		before     snowflake.ID
+		err        error
+	)
+	for range pages {
+		msgs, err := e.Client().Rest.GetMessages(channelID, 0, before, 0, pageSize)
+		if err != nil {
+			return fmt.Errorf("fetch messages: %w", err)
 		}
-		if msg.ID.Time().Before(cutoff) {
-			skippedOld++
-			continue
+		for _, msg := range msgs {
+			before = msg.ID
+			if len(ids) == amount || byUser && msg.Author.ID != filterUser.ID {
+				continue
+			}
+			if msg.ID.Time().Before(cutoff) {
+				skippedOld++
+				continue
+			}
+			ids = append(ids, msg.ID)
 		}
-		ids = append(ids, msg.ID)
+		if len(ids) == amount || len(msgs) < pageSize || before.Time().Before(cutoff) {
+			break
+		}
 	}
 	switch len(ids) {
 	case 0:
