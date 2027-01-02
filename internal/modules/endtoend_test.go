@@ -512,6 +512,36 @@ func testEventChanges(w *world) {
 	if name != "Chess" || !s.NextStart.Equal(day.AddDate(0, 0, 28)) {
 		w.t.Errorf("editing an event deleted in Discord: %v, %+v", name, s)
 	}
+
+	// The bot isn't allowed to create the next one until long after the scheduler gave up.
+	w.mu.Lock()
+	w.noEvents = true
+	w.mu.Unlock()
+	w.due("event:2:end")
+	w.posted(general, "couldn't create the next **Chess**")
+	w.eventually("the bot tries as well when it hears that the event ended", func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return slices.ContainsFunc(w.logs, func(l string) bool { return strings.Contains(l, "follow a change") })
+	})
+	if _, err := w.app.DB.Exec(`UPDATE jobs SET status = 'failed' WHERE key LIKE 'event:2:%'`); err != nil {
+		w.t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.noEvents = false
+	w.logs = nil // the scheduler's warning is expected
+	w.mu.Unlock()
+	for _, m := range w.mods {
+		if em, ok := m.(*botevents.Module); ok {
+			if err := em.Start(); err != nil {
+				w.t.Error(err)
+			}
+		}
+	}
+	w.due("event:2:end")
+	if s := series(); !s.NextStart.Equal(day.AddDate(0, 0, 35)) {
+		w.t.Errorf("a stuck event didn't continue: %+v", s)
+	}
 	w.ok(owner, "/event cancel", obj{"event": 2, "scope": "series"})
 }
 

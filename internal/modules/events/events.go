@@ -7,6 +7,7 @@ package events
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -445,7 +446,39 @@ func (m *Module) runStart(ctx context.Context, job scheduler.Job) error {
 	return nil
 }
 
+// Start gives events that got stuck another chance.
+func (m *Module) Start() error {
+	ctx := context.Background()
+	stuck, err := m.store.Stuck(ctx)
+	if err != nil {
+		return err
+	}
+	for _, s := range stuck {
+		if err := m.scheduleOccurrence(ctx, &s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (m *Module) runEnd(ctx context.Context, job scheduler.Job) error {
+	err := m.end(ctx, job)
+	var refused *app.UserError // the bot lacks a permission
+	if job.Attempts > 0 || !errors.As(err, &refused) && !app.IsInvalid(err) && !app.IsNotFound(err) {
+		return err
+	}
+	// Retrying won't help until someone does something, so tell them, once.
+	if s, _, ok, _ := m.loadForJob(ctx, job); ok && s.AnnounceChannel != 0 {
+		_, _ = m.app.Client.Rest.CreateMessage(s.AnnounceChannel, discord.MessageCreate{
+			Content: fmt.Sprintf("⚠️ I couldn't create the next **%s**. %s\nI'll keep trying for a few hours. To stop it, use `/event cancel`.",
+				s.Name, app.Explain(err).Message),
+			AllowedMentions: &discord.AllowedMentions{},
+		})
+	}
+	return err
+}
+
+func (m *Module) end(ctx context.Context, job scheduler.Job) error {
 	defer m.mu.Lock(job.GuildID)()
 	s, _, newEnd, ok, err := m.current(ctx, job)
 	if !ok || newEnd || err != nil {
