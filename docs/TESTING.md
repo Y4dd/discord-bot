@@ -373,6 +373,7 @@ section are private to whoever ran the command.
 - [ ] 13.5 In the thread, `/ticket add user:@someone` → they're added.
 - [ ] 13.6 Post a few messages and an attachment, then click **Close ticket** → "Ticket closed by …", and the thread is archived and locked.
   `#ticket-logs` gets an embed and a `ticket-N.txt` transcript with all messages in order.
+- [ ] 13.6a The ticket's thread still opens from the log, and shows "Ticket closed by …" as its last message.
 - [ ] 13.7 `/ticket close` outside a ticket thread → error.
 - [ ] 13.7a `/ticket reopen ticket:<number>` as support → the thread is open and unlocked again, and its opener is pinged. As member → refused.
 - [ ] 13.8 Member can open a new ticket after the old one is closed.

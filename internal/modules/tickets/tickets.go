@@ -164,6 +164,7 @@ func (m *Module) open(_ discord.ButtonInteractionData, e *handler.ComponentEvent
 	res, err := m.app.DB.ExecContext(e.Ctx, `INSERT INTO tickets (guild_id, thread_id, opener_id, created_at) VALUES (?, ?, ?, ?)`,
 		int64(guildID), int64(thread.ID()), int64(user.ID), time.Now().Unix())
 	if err != nil {
+		_ = e.Client().Rest.DeleteChannel(thread.ID())
 		return err
 	}
 	id, _ := res.LastInsertId()
@@ -179,6 +180,11 @@ func (m *Module) open(_ discord.ButtonInteractionData, e *handler.ComponentEvent
 		Components:      []discord.LayoutComponent{discord.NewActionRow(discord.NewDangerButton("Close ticket", fmt.Sprintf("/ticket-close/%d", id)))},
 		AllowedMentions: &discord.AllowedMentions{Users: []snowflake.ID{user.ID}, Roles: []snowflake.ID{cfg.TicketSupportRole}},
 	}); err != nil {
+		// Without this message the support team isn't in the thread, and the member couldn't open another ticket.
+		if _, dbErr := m.app.DB.ExecContext(e.Ctx, `DELETE FROM tickets WHERE id = ?`, id); dbErr != nil {
+			return dbErr
+		}
+		_ = e.Client().Rest.DeleteChannel(thread.ID())
 		return fmt.Errorf("post ticket intro: %w", err)
 	}
 	msg := "🎫 Your ticket is open: " + discord.ChannelMention(thread.ID())
@@ -250,35 +256,47 @@ func (m *Module) close(ctx context.Context, e responder, t *ticket, reason strin
 	if n, _ := res.RowsAffected(); n == 0 { // someone else closed it at the same moment
 		return app.Errorf("This ticket is already closed.")
 	}
-	if cfg.TicketLogChannel != 0 {
-		transcript, count, err := m.transcript(t.ThreadID)
-		if err != nil {
-			m.app.Logger.Warn("ticket transcript", slog.Any("err", err), slog.Int64("ticket", t.ID))
-		} else {
-			desc := fmt.Sprintf("Opened by %s · closed by %s · %d messages", discord.UserMention(t.OpenerID), e.User().Mention(), count)
-			if reason != "" {
-				desc += "\nReason: " + reason
-			}
-			if _, err := m.app.Client.Rest.CreateMessage(cfg.TicketLogChannel, discord.MessageCreate{
-				Embeds:          []discord.Embed{{Title: fmt.Sprintf("Ticket #%d closed", t.ID), Description: desc, Color: app.ColorWarn}},
-				Files:           []*discord.File{discord.NewFile(fmt.Sprintf("ticket-%d.txt", t.ID), "", bytes.NewReader(transcript))},
-				AllowedMentions: &discord.AllowedMentions{},
-			}); err != nil {
-				m.app.Logger.Warn("post ticket transcript", slog.Any("err", err), slog.Int64("ticket", t.ID))
-			}
-		}
-	}
 	text := "🔒 Ticket closed by " + e.User().Mention()
 	if reason != "" {
 		text += ": " + reason
 	}
+	// Before archiving: messages in an archived thread can't be edited.
 	if _, err := m.app.Client.Rest.UpdateInteractionResponse(e.ApplicationID(), e.Token(), discord.MessageUpdate{
 		Content: &text, AllowedMentions: &discord.AllowedMentions{},
 	}); err != nil {
-		return err
+		m.app.Logger.Warn("announce closed ticket", slog.Any("err", err), slog.Int64("ticket", t.ID))
 	}
-	_, err = m.app.Client.Rest.UpdateChannel(t.ThreadID, discord.GuildThreadUpdate{Archived: app.Ptr(true), Locked: app.Ptr(true)})
-	return err
+	if _, err := m.app.Client.Rest.UpdateChannel(t.ThreadID, discord.GuildThreadUpdate{Archived: app.Ptr(true), Locked: app.Ptr(true)}); err != nil {
+		m.app.Logger.Warn("archive ticket", slog.Any("err", err), slog.Int64("ticket", t.ID))
+		if _, err := m.app.DB.ExecContext(ctx, `UPDATE tickets SET status = 'open', closed_at = NULL WHERE id = ?`, t.ID); err != nil {
+			return err
+		}
+		return app.Errorf("Discord didn't let me close this thread, so the ticket is still open. Please try again.")
+	}
+	if cfg.TicketLogChannel != 0 {
+		m.log(cfg.TicketLogChannel, t, e.User(), reason)
+	}
+	return nil
+}
+
+// log records a closed ticket in the log channel, with its transcript.
+func (m *Module) log(channelID snowflake.ID, t *ticket, closedBy discord.User, reason string) {
+	msg := discord.MessageCreate{AllowedMentions: &discord.AllowedMentions{}}
+	desc := fmt.Sprintf("Opened by %s · closed by %s", discord.UserMention(t.OpenerID), closedBy.Mention())
+	if transcript, count, err := m.transcript(t.ThreadID); err != nil {
+		m.app.Logger.Warn("ticket transcript", slog.Any("err", err), slog.Int64("ticket", t.ID))
+		desc += "\n⚠️ I couldn't read its messages, so there's no transcript. They're still in " + discord.ChannelMention(t.ThreadID) + "."
+	} else {
+		desc += fmt.Sprintf(" · %d messages", count)
+		msg.Files = []*discord.File{discord.NewFile(fmt.Sprintf("ticket-%d.txt", t.ID), "", bytes.NewReader(transcript))}
+	}
+	if reason != "" {
+		desc += "\nReason: " + reason
+	}
+	msg.Embeds = []discord.Embed{{Title: fmt.Sprintf("Ticket #%d closed", t.ID), Description: desc, Color: app.ColorWarn}}
+	if _, err := m.app.Client.Rest.CreateMessage(channelID, msg); err != nil {
+		m.app.Logger.Warn("post ticket transcript", slog.Any("err", err), slog.Int64("ticket", t.ID))
+	}
 }
 
 func (m *Module) reopen(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
