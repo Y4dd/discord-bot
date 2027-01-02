@@ -125,8 +125,9 @@ func (m *Module) loadInGuild(ctx context.Context, guildID snowflake.ID, id int64
 	return g, nil
 }
 
-func (m *Module) entries(ctx context.Context, id int64) ([]snowflake.ID, error) {
-	rows, err := m.app.DB.QueryContext(ctx, `SELECT user_id FROM giveaway_entries WHERE giveaway_id = ?`, id)
+// undrawn lists who entered and hasn't won yet, including those a reroll has replaced since.
+func (m *Module) undrawn(ctx context.Context, id int64) ([]snowflake.ID, error) {
+	rows, err := m.app.DB.QueryContext(ctx, `SELECT user_id FROM giveaway_entries WHERE giveaway_id = ? AND NOT drawn`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -266,11 +267,7 @@ func (m *Module) finish(ctx context.Context, guildID snowflake.ID, id int64) err
 	if err != nil || g == nil || g.Status != "running" {
 		return err
 	}
-	entries, err := m.entries(ctx, g.ID)
-	if err != nil {
-		return err
-	}
-	if g.WinnerIDs, err = m.draw(ctx, g, entries, g.Winners); err != nil {
+	if g.WinnerIDs, err = m.draw(ctx, g, g.Winners); err != nil {
 		return err
 	}
 	g.Status = "ended"
@@ -278,7 +275,7 @@ func (m *Module) finish(ctx context.Context, guildID snowflake.ID, id int64) err
 	if err := m.saveResult(ctx, g); err != nil {
 		return err
 	}
-	if err := m.tell(ctx, g, len(entries), "", g.WinnerIDs); err != nil {
+	if err := m.tell(ctx, g, m.entryCount(ctx, g.ID), "", g.WinnerIDs); err != nil {
 		m.app.Logger.Warn("announce giveaway result", slog.Any("err", err), slog.Int64("giveaway", g.ID))
 	}
 	return nil
@@ -328,9 +325,21 @@ func (m *Module) saveResult(ctx context.Context, g *giveaway) error {
 	for i, id := range g.WinnerIDs {
 		ids[i] = id.String()
 	}
-	_, err := m.app.DB.ExecContext(ctx, `UPDATE giveaways SET status = ?, winner_ids = ?, ends_at = ? WHERE id = ?`,
-		g.Status, strings.Join(ids, ","), g.EndsAt.Unix(), g.ID)
-	return err
+	tx, err := m.app.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range g.WinnerIDs {
+		if _, err := tx.ExecContext(ctx, `UPDATE giveaway_entries SET drawn = 1 WHERE giveaway_id = ? AND user_id = ?`, g.ID, int64(id)); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE giveaways SET status = ?, winner_ids = ?, ends_at = ? WHERE id = ?`,
+		g.Status, strings.Join(ids, ","), g.EndsAt.Unix(), g.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // announce updates the giveaway message and congratulates winners, the ones who haven't been told yet.
@@ -355,9 +364,14 @@ func (m *Module) announce(g *giveaway, entries int, prefix string, winners []sno
 }
 
 // draw picks up to n new winners who are still in the server.
-func (m *Module) draw(ctx context.Context, g *giveaway, entries []snowflake.ID, n int) ([]snowflake.ID, error) {
+func (m *Module) draw(ctx context.Context, g *giveaway, n int) ([]snowflake.ID, error) {
+	pool, err := m.undrawn(ctx, g.ID)
+	if err != nil {
+		return nil, err
+	}
+	rand.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
 	var winners []snowflake.ID
-	for _, u := range pick(entries, len(entries), g.WinnerIDs) {
+	for _, u := range pool {
 		if len(winners) == n {
 			break
 		}
@@ -370,25 +384,6 @@ func (m *Module) draw(ctx context.Context, g *giveaway, entries []snowflake.ID, 
 		}
 	}
 	return winners, nil
-}
-
-// pick chooses up to n distinct users from pool, excluding any in exclude.
-func pick(pool []snowflake.ID, n int, exclude []snowflake.ID) []snowflake.ID {
-	skip := map[snowflake.ID]bool{}
-	for _, id := range exclude {
-		skip[id] = true
-	}
-	var candidates []snowflake.ID
-	for _, id := range pool {
-		if !skip[id] {
-			candidates = append(candidates, id)
-		}
-	}
-	rand.Shuffle(len(candidates), func(i, j int) { candidates[i], candidates[j] = candidates[j], candidates[i] })
-	if len(candidates) > n {
-		candidates = candidates[:n]
-	}
-	return candidates
 }
 
 func (m *Module) endNow(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -426,10 +421,6 @@ func (m *Module) reroll(d discord.SlashCommandInteractionData, e *handler.Comman
 	if g.Status != "ended" {
 		return app.Errorf("That giveaway is still running.")
 	}
-	entries, err := m.entries(e.Ctx, g.ID)
-	if err != nil {
-		return err
-	}
 	var kept []snowflake.ID
 	n := g.Winners
 	if u, ok := d.OptUser("replace"); ok {
@@ -439,18 +430,18 @@ func (m *Module) reroll(d discord.SlashCommandInteractionData, e *handler.Comman
 		kept = slices.DeleteFunc(slices.Clone(g.WinnerIDs), func(id snowflake.ID) bool { return id == u.ID })
 		n = 1
 	}
-	fresh, err := m.draw(e.Ctx, g, entries, n)
+	fresh, err := m.draw(e.Ctx, g, n)
 	if err != nil {
 		return err
 	}
 	if len(fresh) == 0 {
-		return app.Errorf("There are no other entrants to pick from.")
+		return app.Errorf("Nobody is left to pick: everyone who entered has already been drawn, or left the server.")
 	}
 	g.WinnerIDs = append(kept, fresh...)
 	if err := m.saveResult(e.Ctx, g); err != nil {
 		return err
 	}
-	if err := m.tell(e.Ctx, g, len(entries), "🔄 Reroll! ", fresh); err != nil {
+	if err := m.tell(e.Ctx, g, m.entryCount(e.Ctx, g.ID), "🔄 Reroll! ", fresh); err != nil {
 		return err
 	}
 	return done(e, "Rerolled giveaway #%d.", g.ID)

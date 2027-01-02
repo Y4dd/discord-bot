@@ -297,7 +297,7 @@ Threshold is 2 from step 1.6.
 - [ ] 9.2a Click Enter ten times quickly → every click gets an answer, and the count is right at the end.
 - [ ] 9.3 Restart the bot before it ends. After 2 minutes → message edits to "Ended" with a winner, the button is disabled, and a congratulations reply pings the winner.
 - [ ] 9.4 `/giveaway reroll giveaway:<it>` (`replace:` swaps a single winner) → a *different* winner (the other account), with a "Reroll!" announcement.
-  (Only the current winners are excluded, so a second reroll may pick the first winner again.)
+  Reroll again until everyone who entered has been drawn → "Nobody is left to pick"; nobody is drawn twice.
 - [ ] 9.5 Start another and `/giveaway end` it early → ends now. A giveaway with no entries → "No one entered".
 - [ ] 9.5b With two giveaways running, type part of one's prize in `/giveaway end` → only that one is suggested.
 - [ ] 9.5a Someone enters and then leaves the server → they can't win.
