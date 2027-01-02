@@ -244,6 +244,17 @@ func testModeration(w *world) {
 	w.refused(w.run(owner, general, "/kick", obj{"user": member, "reason": "not yet"}), "Kick Members")
 	w.refused(w.run(owner, general, "/ban", obj{"user": member, "reason": "not yet"}), "Ban Members")
 	w.botLacks = 0
+	for command, call := range map[string]string{"/kick": "DELETE guilds/1000/members/12", "/ban": "PUT guilds/1000/bans/12"} {
+		w.mu.Lock()
+		w.forbid = call
+		w.mu.Unlock()
+		if w.run(owner, general, command, obj{"user": member, "reason": "not yet"}) == nil {
+			w.t.Errorf("%s worked although Discord refused it", command)
+		}
+		w.mu.Lock()
+		w.forbid = ""
+		w.mu.Unlock()
+	}
 	if strings.Contains(string(encode(w.sent())), "not yet") {
 		w.t.Error("someone was told about a kick or ban that didn't happen")
 	}
