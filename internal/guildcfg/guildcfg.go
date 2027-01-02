@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -150,6 +152,43 @@ func (s *Store) Update(ctx context.Context, guildID snowflake.ID, fn func(*Setti
 	}
 	s.cache[guildID] = cfg.Clone()
 	return cfg, nil
+}
+
+// Forget clears the settings that refer to a channel or role that is gone, and describes what that changes.
+func (s *Settings) Forget(gone func(snowflake.ID) bool) []string {
+	var changes []string
+	for _, f := range []struct {
+		id      *snowflake.ID
+		changes string
+	}{
+		{&s.ModLogChannel, "The mod log is off."},
+		{&s.WelcomeChannel, "Welcome and goodbye messages are off."},
+		{&s.StarboardChannel, "The starboard is off."},
+		{&s.LevelUpChannel, "Level-ups are announced where they happen."},
+		{&s.TicketLogChannel, "Transcripts of closed tickets aren't posted."},
+		{&s.BirthdayChannel, "Birthday announcements are off."},
+		{&s.VerifyRole, "The verification button doesn't work."},
+		{&s.TicketSupportRole, "Nobody can open tickets."},
+		{&s.BirthdayRole, "There is no birthday role."},
+		{&s.DJRole, "Everyone can use music."},
+	} {
+		if *f.id != 0 && gone(*f.id) {
+			*f.id = 0
+			changes = append(changes, f.changes)
+		}
+	}
+	if n := len(s.AutoRoles); n > 0 {
+		if s.AutoRoles = slices.DeleteFunc(s.AutoRoles, gone); len(s.AutoRoles) < n {
+			changes = append(changes, "New members don't get that role.")
+		}
+	}
+	if n := len(s.LevelRewards); n > 0 {
+		maps.DeleteFunc(s.LevelRewards, func(_ int, role snowflake.ID) bool { return gone(role) })
+		if len(s.LevelRewards) < n {
+			changes = append(changes, "It is no longer a level reward.")
+		}
+	}
+	return changes
 }
 
 // Clone deep-copies the reference-typed fields, so changing the copy leaves s alone.

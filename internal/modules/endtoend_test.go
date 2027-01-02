@@ -94,6 +94,26 @@ func testSetup(w *world) {
 		w.addChannel(ch) // Discord would announce it
 	}
 	w.says(w.ok(owner, "/setup", nil), "already set up")
+
+	// Settings don't keep using a deleted channel or role.
+	if _, err := w.app.Settings.Update(w.t.Context(), guildID, func(s *guildcfg.Settings) { s.DJRole = djRole }); err != nil {
+		w.t.Fatal(err)
+	}
+	starboard, _ := w.client.Caches.Channel(s.StarboardChannel)
+	w.client.Caches.RemoveChannel(s.StarboardChannel)
+	w.client.EventManager.DispatchEvent(&events.GuildChannelDelete{GenericGuildChannel: &events.GenericGuildChannel{
+		GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID, ChannelID: s.StarboardChannel, Channel: starboard}})
+	w.posted(s.ModLogChannel, "The starboard is off.")
+	w.client.EventManager.DispatchEvent(&events.RoleDelete{GenericRole: &events.GenericRole{
+		GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID, RoleID: djRole, Role: discord.Role{ID: djRole, Name: "DJ"}}})
+	w.posted(s.ModLogChannel, "Everyone can use music.")
+	if got := w.settings(); got.StarboardChannel != 0 || got.DJRole != 0 || got.ModLogChannel != s.ModLogChannel {
+		w.t.Errorf("settings after deleting the starboard and the DJ role: %+v", got)
+	}
+	w.client.Caches.RemoveChannel(s.ModLogChannel) // deleted while the bot was offline
+	offer := w.ok(owner, "/setup", nil)
+	w.says(offer, "#mod-log")
+	w.says(offer, "#starboard")
 }
 
 func testConfig(w *world) {
