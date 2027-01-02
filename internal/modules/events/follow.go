@@ -39,7 +39,7 @@ func (m *Module) follow(ctx context.Context, s *Series) error {
 	ev, err := m.app.Client.Rest.GetGuildScheduledEvent(s.GuildID, s.DiscordEventID, false)
 	if app.IsNotFound(err) || err == nil && (ev.Status == discord.ScheduledEventStatusCompleted || ev.Status == discord.ScheduledEventStatusCancelled) {
 		// Someone ended or deleted this occurrence. A repeating event goes on with the next one.
-		return m.advance(ctx, s, maxTime(time.Now(), s.NextStart))
+		return m.advance(ctx, s)
 	}
 	if app.IsForbidden(err) {
 		return nil // can't look, so go by what is stored
@@ -55,22 +55,18 @@ func (m *Module) follow(ctx context.Context, s *Series) error {
 	} else if ev.EntityMetaData != nil {
 		s.Location = ev.EntityMetaData.Location
 	}
-	if s.NextStart = ev.ScheduledStartTime.Truncate(time.Second); !s.NextStart.Equal(old) && s.RRule != "" {
-		// Only this occurrence moved. Continue the rule from the one after it, or moving an event
-		// to an earlier day would make its original day the next occurrence.
-		// shortcut: a rule with COUNT starts counting again here, store the original slot if that matters.
-		next, more, err := NextOccurrence(s.RRule, s.DTStartLocal(), old)
-		if err != nil {
-			return err
-		}
-		if more {
-			s.DTStart = next
-		} else {
-			s.RRule = ""
-		}
+	if ev.Status == discord.ScheduledEventStatusScheduled { // once it has started, only its end matters
+		s.NextStart = ev.ScheduledStartTime.Truncate(time.Second)
 	}
-	if ev.ScheduledEndTime != nil {
+	if ev.ScheduledEndTime != nil && ev.ScheduledEndTime.After(s.NextStart) {
 		s.Duration = ev.ScheduledEndTime.Truncate(time.Second).Sub(s.NextStart)
 	}
-	return m.save(ctx, s, old, !s.NextStart.Equal(old) || !s.NextEnd().Equal(oldEnd))
+	moved := !s.NextStart.Equal(old)
+	if err := m.save(ctx, s, old, moved || !s.NextEnd().Equal(oldEnd)); err != nil || !moved || s.AnnounceChannel == 0 {
+		return err
+	}
+	if _, err := m.app.Client.Rest.CreateMessage(s.AnnounceChannel, m.movedMessage(ctx, s, old)); err != nil {
+		m.app.Logger.Warn("announce a moved event", slog.Any("err", err), slog.Int64("series", s.ID))
+	}
+	return nil
 }

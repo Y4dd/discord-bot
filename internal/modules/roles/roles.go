@@ -138,6 +138,10 @@ func (m *Module) load(ctx context.Context, guildID snowflake.ID, id int64) (*pan
 	return p, rows.Err()
 }
 
+// private reports that members choose in a menu only they see. A menu in the panel itself can't show which roles
+// a member has, and would take away all they don't pick again.
+func (p *panel) private() bool { return p.Style == "dropdown" && !p.Exclusive }
+
 func (p *panel) message() (discord.Embed, []discord.LayoutComponent) {
 	desc := p.Description
 	if len(p.Options) == 0 {
@@ -150,8 +154,7 @@ func (p *panel) message() (discord.Embed, []discord.LayoutComponent) {
 	if len(p.Options) == 0 {
 		return embed, nil
 	}
-	if p.Style == "dropdown" && !p.Exclusive {
-		// A menu in the panel can't show which roles a member has, and would take away all they don't pick again.
+	if p.private() {
 		return embed, []discord.LayoutComponent{discord.NewActionRow(discord.NewPrimaryButton("Choose your roles", fmt.Sprintf("/role-choose/%d", p.ID)))}
 	}
 	if p.Style == "dropdown" {
@@ -196,7 +199,12 @@ func (p *panel) menu(has []snowflake.ID) discord.StringSelectMenuComponent {
 
 // refresh re-renders the panel message after a change.
 func (m *Module) refresh(p *panel) error {
-	embed, components := p.message()
+	_, components := p.message()
+	return m.update(p, components)
+}
+
+func (m *Module) update(p *panel, components []discord.LayoutComponent) error {
+	embed, _ := p.message()
 	_, err := m.app.Client.Rest.UpdateMessage(p.ChannelID, p.MessageID, discord.MessageUpdate{
 		Embeds: &[]discord.Embed{embed}, Components: &components,
 	})
@@ -264,6 +272,14 @@ func (m *Module) add(d discord.SlashCommandInteractionData, e *handler.CommandEv
 		i = len(p.Options) - 1
 	}
 	p.Options[i].Label, p.Options[i].Emoji = label, emoji
+	if p.private() && emoji != "" {
+		// The panel is only a button, so show the new option for a moment to let Discord check its emoji.
+		check := *p
+		check.Options = p.Options[i : i+1]
+		if err := m.update(p, []discord.LayoutComponent{discord.NewActionRow(check.menu(nil))}); err != nil {
+			return err
+		}
+	}
 	// Update the message before saving: if Discord refuses it (say, an emoji the bot can't use), a saved
 	// option would make every later change to this panel fail too.
 	if err := m.refresh(p); err != nil {
@@ -391,11 +407,21 @@ func (m *Module) choose(_ discord.ButtonInteractionData, e *handler.ComponentEve
 }
 
 func (m *Module) offer(e *handler.ComponentEvent, p *panel) error {
-	return e.CreateMessage(discord.MessageCreate{
-		Content:    "Select the roles you want. Ones you unselect are removed.",
-		Components: []discord.LayoutComponent{discord.NewActionRow(p.menu(e.Member().RoleIDs))},
-		Flags:      discord.MessageFlagEphemeral,
-	})
+	send := func() error {
+		return e.CreateMessage(discord.MessageCreate{
+			Content:    "Select the roles you want. Ones you unselect are removed.",
+			Components: []discord.LayoutComponent{discord.NewActionRow(p.menu(e.Member().RoleIDs))},
+			Flags:      discord.MessageFlagEphemeral,
+		})
+	}
+	err := send()
+	if app.IsInvalid(err) { // an emoji was deleted, or is from a server the bot isn't in
+		for i := range p.Options {
+			p.Options[i].Emoji = ""
+		}
+		err = send()
+	}
+	return err
 }
 
 func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.ComponentEvent) error {

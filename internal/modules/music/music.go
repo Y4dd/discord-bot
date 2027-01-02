@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -100,7 +101,21 @@ func (m *Module) Register(r handler.Router) {
 }
 
 func (m *Module) Listeners() []bot.EventListener {
-	return []bot.EventListener{bot.NewListenerFunc(m.onVoiceState)}
+	return []bot.EventListener{bot.NewListenerFunc(m.onVoiceState), bot.NewListenerFunc(m.onReady)}
+}
+
+// onReady ends every session: a new gateway connection drops the voice connections of the previous one, and
+// Discord sends no voice state for that, so the players would stay around in silence.
+func (m *Module) onReady(*events.Ready) {
+	m.mu.Lock()
+	players := slices.Collect(maps.Values(m.players))
+	m.mu.Unlock()
+	for _, p := range players {
+		go func() {
+			m.destroy(p.guildID)
+			p.say("⏹️ I lost my connection to Discord, so the music stopped. Use `/play` to start again.")
+		}()
+	}
 }
 
 // ---- player management ----

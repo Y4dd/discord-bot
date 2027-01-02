@@ -306,7 +306,10 @@ func (w *world) RoundTrip(r *http.Request) (*http.Response, error) {
 	defer w.mu.Unlock()
 	path := strings.Trim(strings.SplitN(r.URL.Path, "/", 4)[3], "/") // drop /api/vN
 	w.calls = append(w.calls, r.Method+" "+path)
-	status, reply := w.serve(r, strings.Split(path, "/"), body, files)
+	status, reply := 400, any(obj{"code": 50035, "message": "Invalid Form Body"})
+	if !refusesEmoji(body) {
+		status, reply = w.serve(r, strings.Split(path, "/"), body, files)
+	}
 	res := &http.Response{StatusCode: status, Status: http.StatusText(status), Request: r, Header: http.Header{"Content-Type": {"application/json"}}, Body: http.NoBody}
 	if reply != nil {
 		res.Body = io.NopCloser(bytes.NewReader(encode(reply)))
@@ -514,6 +517,13 @@ func (w *world) limit(what, s string, most int) {
 func text(o obj, key string) string { s, _ := o[key].(string); return s }
 func list(o obj, key string) []any  { l, _ := o[key].([]any); return l }
 
+// unusable is an emoji the bot can't use, such as a deleted one.
+const unusable = "<:gone:4040>"
+
+func refusesEmoji(body obj) bool {
+	return strings.Contains(string(encode(body["components"])), `"id":"4040"`)
+}
+
 func (w *world) checkMessage(m obj, create bool, files int) {
 	w.t.Helper()
 	w.limit("message", text(m, "content"), 2000)
@@ -622,11 +632,14 @@ func (w *world) send(who *person, channel snowflake.ID, typ int, data obj, messa
 			if w.replied {
 				return &rest.Error{Message: "already acknowledged"}
 			}
-			w.replied = true
 			var body obj
 			if data != nil {
 				body = plain(data)
 			}
+			if refusesEmoji(body) {
+				return &rest.Error{Response: &http.Response{StatusCode: 400}, Code: 50035, Message: "Invalid Form Body"}
+			}
+			w.replied = true
 			w.respond(kind, body, channel, message)
 			if kind == discord.InteractionResponseTypeAutocompleteResult || strings.Contains(string(encode(body)), `"title":"Couldn't `) {
 				w.errors++

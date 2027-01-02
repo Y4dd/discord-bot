@@ -399,6 +399,21 @@ func (m *Module) scheduleOccurrence(ctx context.Context, s *Series) error {
 	return nil
 }
 
+// current is loadForJob after following what Discord says now, in case a change was missed while the bot was offline.
+// newEnd reports that the occurrence now ends at another time, for which new jobs were scheduled.
+func (m *Module) current(ctx context.Context, job scheduler.Job) (s *Series, p occurrencePayload, newEnd, ok bool, err error) {
+	before, _, ok, err := m.loadForJob(ctx, job)
+	if !ok || err != nil {
+		return nil, p, false, false, err
+	}
+	end := before.NextEnd()
+	if err := m.follow(ctx, before); err != nil {
+		return nil, p, false, false, err
+	}
+	s, p, ok, err = m.loadForJob(ctx, job)
+	return s, p, ok && !s.NextEnd().Equal(end), ok, err
+}
+
 // loadForJob returns the series if it is still active and on the given occurrence.
 func (m *Module) loadForJob(ctx context.Context, job scheduler.Job) (*Series, occurrencePayload, bool, error) {
 	var p occurrencePayload
@@ -417,16 +432,14 @@ func (m *Module) loadForJob(ctx context.Context, job scheduler.Job) (*Series, oc
 
 func (m *Module) runStart(ctx context.Context, job scheduler.Job) error {
 	defer m.mu.Lock(job.GuildID)()
-	s, _, ok, err := m.loadForJob(ctx, job)
+	s, _, _, ok, err := m.current(ctx, job)
 	if !ok || err != nil {
 		return err
 	}
 	// Voice/stage events must be started explicitly; external events too. Best effort.
 	status := discord.ScheduledEventStatusActive
 	if _, err := m.app.Client.Rest.UpdateGuildScheduledEvent(s.GuildID, s.DiscordEventID,
-		discord.GuildScheduledEventUpdate{Status: &status}); app.IsNotFound(err) {
-		return m.advance(ctx, s, s.NextStart) // deleted in Discord while the bot was offline
-	} else if err != nil {
+		discord.GuildScheduledEventUpdate{Status: &status}); err != nil {
 		m.app.Logger.Warn("start scheduled event", slog.Any("err", err), slog.Int64("series", s.ID))
 	}
 	return nil
@@ -434,8 +447,8 @@ func (m *Module) runStart(ctx context.Context, job scheduler.Job) error {
 
 func (m *Module) runEnd(ctx context.Context, job scheduler.Job) error {
 	defer m.mu.Lock(job.GuildID)()
-	s, _, ok, err := m.loadForJob(ctx, job)
-	if !ok || err != nil {
+	s, _, newEnd, ok, err := m.current(ctx, job)
+	if !ok || newEnd || err != nil {
 		return err
 	}
 	status := discord.ScheduledEventStatusCompleted
@@ -444,12 +457,12 @@ func (m *Module) runEnd(ctx context.Context, job scheduler.Job) error {
 		// Discord only allows completing active events; if it never started, delete it instead.
 		_ = m.app.Client.Rest.DeleteGuildScheduledEvent(s.GuildID, s.DiscordEventID)
 	}
-	return m.advance(ctx, s, maxTime(time.Now(), s.NextStart))
+	return m.advance(ctx, s)
 }
 
-// advance moves the series to its first occurrence after `after`, creating the Discord event for it.
-func (m *Module) advance(ctx context.Context, s *Series, after time.Time) error {
-	next, ok, err := NextOccurrence(s.RRule, s.DTStartLocal(), after)
+// advance moves the series to its next occurrence that is still to come, creating the Discord event for it.
+func (m *Module) advance(ctx context.Context, s *Series) error {
+	next, ok, err := NextOccurrence(s.RRule, s.DTStartLocal(), maxTime(time.Now(), s.Slot))
 	if err != nil {
 		m.app.Logger.Error("bad recurrence rule", slog.Any("err", err), slog.Int64("series", s.ID))
 		ok = false
@@ -459,7 +472,7 @@ func (m *Module) advance(ctx context.Context, s *Series, after time.Time) error 
 		s.DiscordEventID = 0
 		return m.store.Save(ctx, s)
 	}
-	s.NextStart = next
+	s.NextStart, s.Slot = next, next
 	ev, err := m.createDiscordEvent(s)
 	if err != nil {
 		return err // retried by the scheduler
@@ -473,14 +486,7 @@ func (m *Module) advance(ctx context.Context, s *Series, after time.Time) error 
 
 func (m *Module) runRemind(ctx context.Context, job scheduler.Job) error {
 	defer m.mu.Lock(job.GuildID)()
-	s, _, ok, err := m.loadForJob(ctx, job)
-	if ok && err == nil {
-		// Discord may have changed the event while the bot was offline.
-		if err := m.follow(ctx, s); err != nil {
-			return err
-		}
-	}
-	s, p, ok, err := m.loadForJob(ctx, job)
+	s, p, _, ok, err := m.current(ctx, job)
 	if !ok || err != nil || s.AnnounceChannel == 0 || time.Now().After(s.NextStart) { // too late to remind anyone
 		return err
 	}
@@ -674,7 +680,16 @@ func (m *Module) edit(d discord.SlashCommandInteractionData, e *handler.CommandE
 	if err != nil {
 		return err
 	}
+	// Start from what Discord says now. If someone deleted the event there, a repeating one is
+	// now on its next occurrence, and a one-off has ended and isn't found below.
+	if err := m.follow(e.Ctx, s); err != nil {
+		return err
+	}
+	if s, err = m.seriesFromOption(e, d); err != nil {
+		return err
+	}
 	old := s.NextStart
+	anchored := false // the rule starts over from the next occurrence
 	underway := !old.After(time.Now())
 	update := discord.GuildScheduledEventUpdate{}
 	reschedule := false
@@ -714,18 +729,20 @@ func (m *Module) edit(d discord.SlashCommandInteractionData, e *handler.CommandE
 		if !start.After(time.Now().Add(time.Minute)) {
 			return app.Errorf("The start time must be in the future.")
 		}
-		s.DTStart, s.NextStart = start, start
+		s.DTStart, s.NextStart, s.Slot = start, start, start
+		anchored = true
 		end := s.NextEnd()
 		update.ScheduledStartTime, update.ScheduledEndTime = &s.NextStart, &end
 		reschedule = true
 	}
 	if v, ok := d.OptString("repeat"); ok {
-		s.DTStart = s.NextStart
+		s.DTStart, s.Slot = s.NextStart, s.NextStart
+		anchored = true
 		if s.RRule, err = NormalizeRecurrence(v, s.DTStartLocal()); err != nil {
 			return app.Errorf("%v", err)
 		}
 	}
-	if s.DTStart.Equal(s.NextStart) {
+	if anchored {
 		if err := checkStart(s.RRule, s.DTStartLocal()); err != nil {
 			return err
 		}
@@ -762,14 +779,18 @@ func (m *Module) edit(d discord.SlashCommandInteractionData, e *handler.CommandE
 		return err
 	}
 	if moved {
-		// For everyone: the RSVP buttons on earlier messages belong to the old time.
-		return e.CreateMessage(discord.MessageCreate{
-			Content: fmt.Sprintf("📅 **%s** moved from %s to %s.", s.Name, app.Timestamp(old, "F"), app.Timestamp(s.NextStart, "F")),
-			Embeds:  []discord.Embed{m.seriesEmbed(e.Ctx, s)}, Components: []discord.LayoutComponent{rsvpRow(s)},
-			AllowedMentions: &discord.AllowedMentions{},
-		})
+		return e.CreateMessage(m.movedMessage(e.Ctx, s, old))
 	}
 	return e.CreateMessage(discord.MessageCreate{Content: "✅ Event updated.", Embeds: []discord.Embed{m.seriesEmbed(e.Ctx, s)}, Flags: discord.MessageFlagEphemeral})
+}
+
+// movedMessage tells everyone about a new start time. The RSVP buttons on earlier messages belong to the old one.
+func (m *Module) movedMessage(ctx context.Context, s *Series, old time.Time) discord.MessageCreate {
+	return discord.MessageCreate{
+		Content: fmt.Sprintf("📅 **%s** moved from %s to %s.", s.Name, app.Timestamp(old, "F"), app.Timestamp(s.NextStart, "F")),
+		Embeds:  []discord.Embed{m.seriesEmbed(ctx, s)}, Components: []discord.LayoutComponent{rsvpRow(s)},
+		AllowedMentions: &discord.AllowedMentions{},
+	}
 }
 
 // save stores a changed series whose occurrence used to start at old.
@@ -809,7 +830,7 @@ func (m *Module) cancel(d discord.SlashCommandInteractionData, e *handler.Comman
 		msg = fmt.Sprintf("🗑️ Cancelled **%s**.", s.Name)
 	} else {
 		skipped := s.NextStart
-		if err := m.advance(e.Ctx, s, skipped); err != nil {
+		if err := m.advance(e.Ctx, s); err != nil {
 			return err
 		}
 		if s.Status == StatusEnded {
