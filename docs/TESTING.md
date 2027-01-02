@@ -89,6 +89,14 @@ except `/lock` and `/unlock`, which announce themselves on purpose.
 - [ ] 2.7 `/case show case:2` → shows that case. `/case reason case:2 reason:updated` → `/case show case:2` shows the new reason.
 - [ ] 2.7a The mod log shows who revoked, cleared or reworded a case, also when done on the dashboard. A moderator can't do it to their own record.
 
+**Automod** (off at first; as the member, whose warnings you clear with `/case clear` in between)
+- [ ] 2.7b With automod off, post an invite to another server → it stays.
+- [ ] 2.7c `/config automod invites:true spam:true`, post it again → it's gone, a "Case #N · WARN" in `#mod-log` names the invite, and the member gets a DM.
+  An invite to this server stays. Your own invites to other servers stay.
+- [ ] 2.7d Post something harmless and edit an invite into it → removed.
+- [ ] 2.7e Post the same message 4 times quickly → all 4 are gone, with one warning. Talking normally is never stopped.
+- [ ] 2.7f `/config automod` → off again.
+
 **Hierarchy & safety**
 - [ ] 2.8 `/warn user:@<yourself>` → "You can't moderate yourself."
 - [ ] 2.9 `/kick user:@<the bot>` → "I can't moderate myself."

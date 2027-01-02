@@ -64,6 +64,14 @@ func CheckPostable(c *bot.Client, guildID, channelID snowflake.ID) error {
 	return nil
 }
 
+// CheckCanRemove verifies the bot can delete other people's messages.
+func CheckCanRemove(c *bot.Client, guildID snowflake.ID) error {
+	if self, ok := c.Caches.SelfMember(guildID); ok && !c.Caches.MemberPermissions(self).Has(discord.PermissionManageMessages) {
+		return Errorf("I need the **Manage Messages** permission for that.")
+	}
+	return nil
+}
+
 var customEmoji = regexp.MustCompile(`^<(a?):([A-Za-z0-9_]+):(\d+)>$`)
 
 // ParseEmoji parses a unicode emoji or a custom emoji mention (<:name:id>) for components.

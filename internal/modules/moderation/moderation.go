@@ -34,6 +34,7 @@ const (
 type Module struct {
 	app   *app.App
 	cases *CaseStore
+	watch watch
 }
 
 func New(a *app.App) *Module {
@@ -122,11 +123,15 @@ func (m *Module) Jobs() map[string]scheduler.HandlerFunc {
 
 // Listeners: a temporary ban lifted by hand in Discord is over. Its timer must not end a later ban made there.
 func (m *Module) Listeners() []bot.EventListener {
-	return []bot.EventListener{app.AsyncListener(m.app.Logger, func(e *events.GuildUnban) {
-		if _, err := m.app.Scheduler.CancelKey(context.Background(), unbanKey(e.GuildID, e.User.ID)); err != nil {
-			m.app.Logger.Error("cancel unban", slog.Any("err", err), slog.String("guild", e.GuildID.String()))
-		}
-	})}
+	return []bot.EventListener{
+		app.AsyncListener(m.app.Logger, func(e *events.GuildUnban) {
+			if _, err := m.app.Scheduler.CancelKey(context.Background(), unbanKey(e.GuildID, e.User.ID)); err != nil {
+				m.app.Logger.Error("cancel unban", slog.Any("err", err), slog.String("guild", e.GuildID.String()))
+			}
+		}),
+		app.AsyncListener(m.app.Logger, func(e *events.GuildMessageCreate) { m.automod(e.GenericGuildMessage, false) }),
+		app.AsyncListener(m.app.Logger, m.onEdited),
+	}
 }
 
 // ---- helpers ----
@@ -223,8 +228,8 @@ func done(e *handler.CommandEvent, format string, args ...any) error {
 }
 
 // botNeeds is checked before telling someone about a kick or ban, or they'd hear of one that then fails.
-func botNeeds(e *handler.CommandEvent, perm discord.Permissions) error {
-	if p := e.AppPermissions(); p != nil && !p.Has(perm) {
+func botNeeds(has *discord.Permissions, perm discord.Permissions) error {
+	if has != nil && !has.Has(perm) {
 		return app.Errorf("I need the **%s** permission for that.", perm)
 	}
 	return nil
@@ -248,59 +253,67 @@ func (m *Module) warn(d discord.SlashCommandInteractionData, e *handler.CommandE
 		return err
 	}
 	c := &Case{GuildID: guildID, Action: ActionWarn, TargetID: target.User.ID, ModeratorID: e.User().ID, Reason: reason(d)}
-	if err := m.record(e.Ctx, c); err != nil {
-		return err
-	}
-	m.notify(target.User.ID, guildID, "warned: "+c.Reason)
-
-	count, err := m.cases.ActiveWarnings(e.Ctx, guildID, target.User.ID)
+	count, err := m.giveWarning(e.Ctx, c)
 	if err != nil {
 		return err
 	}
 	summary := fmt.Sprintf("⚠️ Warned %s (%d active warning%s).", target.User.Mention(), count, app.Plural(count))
-	if extra := m.escalate(e, target.Member, count); extra != "" {
-		summary += "\n" + extra
+	did, err := m.escalate(e.Ctx, guildID, e.AppPermissions(), target.Member, count)
+	if err != nil {
+		did = err.Error()
+	}
+	if did != "" {
+		summary += "\n" + did
 	}
 	return m.respondCase(e, c, summary)
 }
 
-// escalate applies configured automatic punishments and describes what it did.
-func (m *Module) escalate(e *handler.CommandEvent, target discord.Member, warnings int) string {
-	ctx, guildID := e.Ctx, *e.GuildID()
+// giveWarning records a warning, tells its target, and returns how many they have now.
+func (m *Module) giveWarning(ctx context.Context, c *Case) (int, error) {
+	if err := m.record(ctx, c); err != nil {
+		return 0, err
+	}
+	m.notify(c.TargetID, c.GuildID, "warned: "+c.Reason)
+	return m.cases.ActiveWarnings(ctx, c.GuildID, c.TargetID)
+}
+
+// escalate applies configured automatic punishments and describes what it did, or why that failed. perms are the
+// bot's own.
+func (m *Module) escalate(ctx context.Context, guildID snowflake.ID, perms *discord.Permissions, target discord.Member, warnings int) (string, error) {
 	cfg, err := m.app.Settings.Get(ctx, guildID)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	selfID := m.app.Client.ID()
 	autoReason := fmt.Sprintf("Automatic: reached %d warnings", warnings)
 	switch {
 	case cfg.WarnBanAt > 0 && warnings >= cfg.WarnBanAt:
-		if err := botNeeds(e, discord.PermissionBanMembers); err != nil {
-			return "Escalation ban failed: " + err.Error()
+		if err := botNeeds(perms, discord.PermissionBanMembers); err != nil {
+			return "", app.Errorf("Escalation ban failed: %s", err)
 		}
 		m.notify(target.User.ID, guildID, "banned: "+autoReason)
 		if err := m.app.Client.Rest.AddBan(guildID, target.User.ID, 0, rest.WithReason(autoReason)); err != nil {
-			return "Escalation ban failed: " + app.Explain(err).Message
+			return "", app.Errorf("Escalation ban failed: %s", app.Explain(err).Message)
 		}
 		// This ban is permanent: an older temporary ban must not end it.
 		_, _ = m.app.Scheduler.CancelKey(ctx, unbanKey(guildID, target.User.ID))
 		_ = m.record(ctx, &Case{GuildID: guildID, Action: ActionBan, TargetID: target.User.ID, ModeratorID: selfID, Reason: autoReason})
-		return "🔨 Escalated: banned."
+		return "🔨 Escalated: banned.", nil
 	case cfg.WarnTimeoutAt > 0 && warnings >= cfg.WarnTimeoutAt:
 		d := time.Duration(max(cfg.WarnTimeoutMinutes, 1)) * time.Minute
 		until := time.Now().Add(d)
 		if now := target.CommunicationDisabledUntil; now != nil && now.After(until) {
-			return "🔇 Already timed out until " + app.Timestamp(*now, "f") + ", which is longer than the automatic timeout."
+			return "🔇 Already timed out until " + app.Timestamp(*now, "f") + ", which is longer than the automatic timeout.", nil
 		}
 		if _, err := m.app.Client.Rest.UpdateMember(guildID, target.User.ID,
 			discord.MemberUpdate{CommunicationDisabledUntil: omit.New(&until)}, rest.WithReason(autoReason)); err != nil {
-			return "Escalation timeout failed: " + app.Explain(err).Message
+			return "", app.Errorf("Escalation timeout failed: %s", app.Explain(err).Message)
 		}
 		m.notify(target.User.ID, guildID, "timed out for "+app.FormatDuration(d)+": "+autoReason)
 		_ = m.record(ctx, &Case{GuildID: guildID, Action: ActionTimeout, TargetID: target.User.ID, ModeratorID: selfID, Reason: autoReason, Duration: d})
-		return fmt.Sprintf("🔇 Escalated: timed out for %s.", app.FormatDuration(d))
+		return fmt.Sprintf("🔇 Escalated: timed out for %s.", app.FormatDuration(d)), nil
 	}
-	return ""
+	return "", nil
 }
 
 func (m *Module) history(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -387,7 +400,7 @@ func (m *Module) kick(d discord.SlashCommandInteractionData, e *handler.CommandE
 	if err := checkHierarchy(e.Client(), guildID, e.Member().Member, &target.Member); err != nil {
 		return err
 	}
-	if err := botNeeds(e, discord.PermissionKickMembers); err != nil {
+	if err := botNeeds(e.AppPermissions(), discord.PermissionKickMembers); err != nil {
 		return err
 	}
 	r := reason(d)
@@ -415,7 +428,7 @@ func (m *Module) ban(d discord.SlashCommandInteractionData, e *handler.CommandEv
 	if err := checkHierarchy(e.Client(), guildID, e.Member().Member, member); err != nil {
 		return err
 	}
-	if err := botNeeds(e, discord.PermissionBanMembers); err != nil {
+	if err := botNeeds(e.AppPermissions(), discord.PermissionBanMembers); err != nil {
 		return err
 	}
 
@@ -619,14 +632,7 @@ func (m *Module) purge(d discord.SlashCommandInteractionData, e *handler.Command
 			break
 		}
 	}
-	switch len(ids) {
-	case 0:
-	case 1:
-		err = e.Client().Rest.DeleteMessage(channelID, ids[0])
-	default:
-		err = e.Client().Rest.BulkDeleteMessages(channelID, ids)
-	}
-	if err != nil {
+	if err := m.deleteMessages(channelID, ids); err != nil {
 		return fmt.Errorf("delete messages: %w", err)
 	}
 	summary := fmt.Sprintf("🧹 Deleted %d message%s.", len(ids), app.Plural(len(ids)))
@@ -645,6 +651,17 @@ func (m *Module) purge(d discord.SlashCommandInteractionData, e *handler.Command
 	}
 	_, err = e.UpdateInteractionResponse(discord.MessageUpdate{Content: &summary})
 	return err
+}
+
+func (m *Module) deleteMessages(channelID snowflake.ID, ids []snowflake.ID, opts ...rest.RequestOpt) error {
+	switch len(ids) {
+	case 0:
+		return nil
+	case 1: // too few for a bulk delete
+		return m.app.Client.Rest.DeleteMessage(channelID, ids[0], opts...)
+	default:
+		return m.app.Client.Rest.BulkDeleteMessages(channelID, ids, opts...)
+	}
 }
 
 func (m *Module) slowmode(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {

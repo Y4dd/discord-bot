@@ -80,6 +80,13 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 					},
 				},
 				discord.ApplicationCommandOptionSubCommand{
+					Name: "automod", Description: "Remove unwanted messages and warn who posted them (no options: turn off)",
+					Options: []discord.ApplicationCommandOption{
+						discord.ApplicationCommandOptionBool{Name: "spam", Description: "Message floods, repeated messages and mass mentions"},
+						discord.ApplicationCommandOptionBool{Name: "invites", Description: "Invite links to other servers"},
+					},
+				},
+				discord.ApplicationCommandOptionSubCommand{
 					Name: "welcome", Description: "Welcome and goodbye messages (no options: turn off)",
 					Options: []discord.ApplicationCommandOption{
 						channelOpt("channel", "Channel for welcome and goodbye messages", false),
@@ -173,6 +180,21 @@ func (m *Module) Register(r handler.Router) {
 			s.WarnTimeoutAt, s.WarnTimeoutMinutes, s.WarnBanAt = d.Int("timeout_at"), d.Int("timeout_minutes"), d.Int("ban_at")
 			if s.WarnBanAt > 0 && s.WarnTimeoutAt >= s.WarnBanAt {
 				return app.Errorf("`timeout_at` must be lower than `ban_at`.")
+			}
+			return nil
+		}))
+		r.SlashCommand("/automod", m.update(func(d discord.SlashCommandInteractionData, e *handler.CommandEvent, s *guildcfg.Settings) error {
+			if len(d.Options) == 0 {
+				s.AutomodSpam, s.AutomodInvites = false, false
+			}
+			if on, ok := d.OptBool("spam"); ok {
+				s.AutomodSpam = on
+			}
+			if on, ok := d.OptBool("invites"); ok {
+				s.AutomodInvites = on
+			}
+			if s.AutomodSpam || s.AutomodInvites {
+				return app.CheckCanRemove(m.app.Client, *e.GuildID())
 			}
 			return nil
 		}))
@@ -381,6 +403,7 @@ func renderSettings(s guildcfg.Settings) discord.Embed {
 	if s.WarnTimeoutAt > 0 || s.WarnBanAt > 0 {
 		escalation = fmt.Sprintf("timeout %dm at %d warns, ban at %d warns (0 = off)", s.WarnTimeoutMinutes, s.WarnTimeoutAt, s.WarnBanAt)
 	}
+	onOff := map[bool]string{true: "on", false: "off"}
 	leveling := "disabled"
 	if s.LevelingEnabled {
 		leveling = "enabled, announcements: " + ch(s.LevelUpChannel)
@@ -388,7 +411,8 @@ func renderSettings(s guildcfg.Settings) discord.Embed {
 
 	fields := []discord.EmbedField{
 		{Name: "General", Value: fmt.Sprintf("Timezone: %s (now %s)", s.TZName(), time.Now().In(s.Loc()).Format("Mon 15:04"))},
-		{Name: "Moderation", Value: "Mod log: " + ch(s.ModLogChannel) + "\nJoin and leave log: " + ch(s.MemberLogChannel) + "\nEscalation: " + escalation},
+		{Name: "Moderation", Value: "Mod log: " + ch(s.ModLogChannel) + "\nJoin and leave log: " + ch(s.MemberLogChannel) + "\nEscalation: " + escalation +
+			"\nAutomod: spam " + onOff[s.AutomodSpam] + ", invites to other servers " + onOff[s.AutomodInvites]},
 		{Name: "Onboarding", Value: "Welcome channel: " + ch(s.WelcomeChannel) +
 			"\nWelcome: " + template(s.WelcomeMessage, guildcfg.DefaultWelcomeMessage) +
 			"\nGoodbye: " + template(s.GoodbyeMessage, guildcfg.DefaultGoodbyeMessage) +

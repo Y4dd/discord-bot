@@ -10,7 +10,7 @@ Add it to a server, run `/setup` and press the button: that's the whole setup. `
 
 | Area | Commands |
 |---|---|
-| Moderation | `/warn` `/case history\|show\|reason\|revoke\|clear` `/kick` `/ban` (optionally temporary) `/unban` `/timeout` `/untimeout` `/purge` `/slowmode` `/lock` `/unlock`. Every action gets a numbered case and is posted to the mod log. Warnings can escalate automatically to a timeout or ban. |
+| Moderation | `/warn` `/case history\|show\|reason\|revoke\|clear` `/kick` `/ban` (optionally temporary) `/unban` `/timeout` `/untimeout` `/purge` `/slowmode` `/lock` `/unlock`. Every action gets a numbered case and is posted to the mod log. Warnings can escalate automatically to a timeout or ban. `/config automod` (off at first) removes spam (8 messages in 10 seconds, the same message 4 times in 30 seconds, or 10 mentions in one message) and invites to other servers, and warns whoever posted them. Those warnings count towards the escalation too. Members with Manage Messages are left alone. |
 | Music | `/play` (search, or a link from YouTube, SoundCloud, Spotify, Bandcamp, Mixcloud, Twitch or Vimeo) `/skip` `/pause` `/resume` `/stop` `/nowplaying` `/seek` `/loop` `/shuffle` `/volume` and `/queue show\|move\|jump\|remove\|clear\|dedupe` (pick tracks by number or title), plus buttons on the now-playing message. A video link that is part of a playlist or mix queues only the video; add `full-playlist:True` for all of it. The bot leaves when idle or alone. If it leaves on its own or restarts, a button on its goodbye message brings the queue back. Everyone can use music until you limit it to a DJ role with `/config dj`. Controls give feedback on the now-playing message instead of posting chat lines. |
 | Playlists | `/playlist create\|list\|show\|play\|add\|add-current\|save-queue\|remove\|rename\|delete`: personal playlists (follow you across servers) and server playlists (curated by DJs/admins). `add` imports whole YouTube/SoundCloud/Spotify playlists (`full-playlist:True` for a video link inside one). The ❤️ Like button saves to your "Liked songs". |
 | Events | `/event create` (form) `/event list` `/event info` `/event edit` `/event cancel`. Creates native Discord scheduled events. Pick a repeat from a dropdown (daily, weekdays, weekly, every 2 weeks, monthly by date or weekday, yearly), or pass any RRULE via `custom_repeat`. Start times are typed in the creator's timezone (`/timezone set`, else the server's) and shown to everyone in their own. Includes reminders and RSVP buttons. Events changed or deleted in Discord itself are followed. |
@@ -22,13 +22,13 @@ Add it to a server, run `/setup` and press the button: that's the whole setup. `
 | AI | `/ask`, `/summarize` (up to 100 recent messages in the current channel). Answered by your own Ollama server. Replies are private, and the bot stores no prompts or replies. Tell your members before you turn this on, because `/summarize` sends their messages to that server. |
 | Personal | `/timezone set\|show\|clear`: your timezone for typing dates in events and reminders |
 | Dashboard | Web app for the queue, playlists, settings, moderation cases, events and leaderboard. See [Dashboard](#dashboard). |
-| Setup | `/setup` (recommended settings in one click), `/help`, and for single settings `/config view\|timezone\|modlog\|memberlog\|warn-escalation\|welcome\|autorole\|verify\|starboard\|leveling\|level-reward\|tickets\|birthdays\|dj` |
+| Setup | `/setup` (recommended settings in one click), `/help`, and for single settings `/config view\|timezone\|modlog\|memberlog\|warn-escalation\|automod\|welcome\|autorole\|verify\|starboard\|leveling\|level-reward\|tickets\|birthdays\|dj` |
 
 ## Discord setup
 
 1. Create an application at <https://discord.com/developers/applications> and add a bot.
 2. Under **Bot → Privileged Gateway Intents**, enable **Server Members Intent** (welcome messages, auto-roles)
-   and **Message Content Intent** (starboard text, ticket transcripts). The bot won't connect without them.
+   and **Message Content Intent** (starboard text, ticket transcripts, automod). The bot won't connect without them.
    While you're there, name it Jester and give it a description: members see both on its profile.
 3. Invite it with the `bot` and `applications.commands` scopes. Recommended permissions: View Channels, Manage Roles, Manage Channels,
    Kick Members, Ban Members, Moderate Members, Manage Messages, Manage Threads, Create Private Threads,

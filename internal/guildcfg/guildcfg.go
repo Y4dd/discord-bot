@@ -29,6 +29,10 @@ type Settings struct {
 	WarnTimeoutMinutes int `json:"warn_timeout_minutes,omitempty"`
 	WarnBanAt          int `json:"warn_ban_at,omitempty"`
 
+	// Automod removes these messages and warns their author.
+	AutomodSpam    bool `json:"automod_spam,omitempty"`
+	AutomodInvites bool `json:"automod_invites,omitempty"` // to other servers
+
 	// Onboarding
 	WelcomeChannel snowflake.ID   `json:"welcome_channel,omitempty"`
 	WelcomeMessage string         `json:"welcome_message,omitempty"`

@@ -278,6 +278,8 @@ export async function settings(ctx) {
       panel("Moderation", null,
         row("Mod log channel", null, channel("mod_log_channel")),
         row("Join and leave log", "A message for everyone who joins or leaves.", channel("member_log_channel")),
+        row("Automod", "Removes these messages and gives a warning, which counts towards the limits below. Members who can manage messages are left alone.",
+          h("div", { class: "stack" }, toggle("automod_spam", "Spam: floods, repeated messages and mass mentions"), toggle("automod_invites", "Invites to other servers"))),
         row("Timeout at", "Number of active warnings. Empty means never.", number("warn_timeout_at", 1000, "Never")),
         row("Timeout length", "In minutes.", number("warn_timeout_minutes", 40320, d.defaults.warn_timeout_minutes)),
         row("Ban at", "Number of active warnings. Empty means never.", number("warn_ban_at", 1000, "Never"))),

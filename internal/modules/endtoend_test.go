@@ -35,7 +35,7 @@ func TestEndToEnd(t *testing.T) {
 		name string
 		run  func(*world)
 	}{
-		{"setup", testSetup}, {"config", testConfig}, {"moderation", testModeration}, {"onboarding", testOnboarding},
+		{"setup", testSetup}, {"config", testConfig}, {"moderation", testModeration}, {"automod", testAutomod}, {"onboarding", testOnboarding},
 		{"roles", testRoles}, {"leveling", testLeveling}, {"events", testEvents}, {"event changes", testEventChanges}, {"music", testMusic}, {"playlists", testPlaylists},
 		{"starboard", testStarboard}, {"giveaways", testGiveaways}, {"giveaway outage", testGiveawayOutage}, {"reminders", testReminders}, {"tickets", testTickets},
 		{"birthdays", testBirthdays}, {"rest", testRest},
@@ -632,8 +632,159 @@ func (w *world) chat(p *person, channel snowflake.ID, content string) obj {
 	id := m["id"].(snowflake.ID)
 	w.client.EventManager.DispatchEvent(&events.GuildMessageCreate{GenericGuildMessage: &events.GenericGuildMessage{
 		GenericEvent: events.NewGenericEvent(w.client, 0, 0), MessageID: id, ChannelID: channel, GuildID: guildID,
-		Message: discord.Message{ID: id, ChannelID: channel, Content: content, Author: discord.User{ID: p.id, Username: p.name}}}})
+		Message: discord.Message{ID: id, ChannelID: channel, Content: content, Author: discord.User{ID: p.id, Username: p.name},
+			Member: &discord.Member{RoleIDs: p.roles}}}})
 	return m
+}
+
+func testAutomod(w *world) {
+	stays := func(what string, msg obj) {
+		w.t.Helper()
+		time.Sleep(50 * time.Millisecond)
+		if !slices.ContainsFunc(w.inChannel(msg["channel_id"].(snowflake.ID)), func(m obj) bool { return m["id"] == msg["id"] }) {
+			w.t.Errorf("%s was removed", what)
+		}
+	}
+	gone := func(what string, msg obj) {
+		w.t.Helper()
+		w.eventually(what+" to be removed", func() bool {
+			return !slices.ContainsFunc(w.inChannel(msg["channel_id"].(snowflake.ID)), func(m obj) bool { return m["id"] == msg["id"] })
+		})
+	}
+	warnings := func(p *person) (n int) {
+		_ = w.app.DB.QueryRow(`SELECT COUNT(*) FROM mod_cases WHERE target_id = ? AND reason LIKE 'Automatic: %' AND action = 'warn'`, p.id).Scan(&n)
+		return n
+	}
+	warned := func(p *person, want int) {
+		w.t.Helper()
+		w.eventually(fmt.Sprintf("%d warnings", want), func() bool { return warnings(p) == want })
+	}
+	const theirs = "come to https://discord.gg/theirs"
+
+	stays("an invite with automod off", w.chat(member, general, theirs))
+	for range 9 {
+		stays("a message with automod off", w.chat(member, general, "same"))
+	}
+
+	// The bot says so when it can't do it.
+	role, _ := w.client.Caches.Role(guildID, botRole)
+	weak := role
+	weak.Permissions = discord.PermissionSendMessages
+	w.client.Caches.AddRole(weak)
+	w.refused(w.run(owner, general, "/config automod", obj{"invites": true}), "Manage Messages")
+	w.client.Caches.AddRole(role)
+
+	w.says(w.ok(owner, "/config automod", obj{"invites": true}), "spam off, invites to other servers on")
+	for range 9 {
+		stays("a repeated message with only invites on", w.chat(other, general, "same"))
+	}
+	stays("an invite to this server", w.chat(member, general, "https://discord.gg/ours and discord.gg/ours2"))
+	stays("an invite by the owner", w.chat(owner, general, theirs))
+	stays("an invite that couldn't be looked up", w.chat(member, general, "discord.gg/broken"))
+	w.mu.Lock()
+	if len(w.logs) != 1 || !strings.Contains(w.logs[0], "look up invite") {
+		w.t.Errorf("logs: %v", w.logs)
+	}
+	w.logs = nil
+	w.mu.Unlock()
+	// Moderators of a channel are left alone there, and in its threads.
+	w.mu.Lock()
+	w.channels[support]["permission_overwrites"] = []any{obj{"id": member.id, "type": 1, "allow": fmt.Sprint(int64(discord.PermissionManageMessages)), "deny": "0"}}
+	w.addChannel(w.channels[support])
+	thread := w.newID()
+	w.addChannel(obj{"id": thread, "type": 11, "name": "help", "parent_id": support})
+	w.mu.Unlock()
+	stays("an invite by the channel's moderator", w.chat(member, support, theirs))
+	stays("an invite by the channel's moderator in a thread", w.chat(member, thread, theirs))
+	w.mu.Lock()
+	w.noDelete = true
+	w.mu.Unlock()
+	stays("an invite the bot may not remove", w.chat(member, general, theirs))
+	w.mu.Lock()
+	if len(w.logs) != 1 || !strings.Contains(w.logs[0], "couldn't remove") {
+		w.t.Errorf("logs: %v", w.logs)
+	}
+	w.noDelete, w.logs = false, nil
+	w.mu.Unlock()
+	if warnings(member) != 0 {
+		w.t.Error("warned for nothing")
+	}
+	gone("an invite in a thread", w.chat(other, thread, theirs))
+	warned(other, 1)
+	w.mu.Lock()
+	w.channels[support]["permission_overwrites"] = nil
+	w.addChannel(w.channels[support])
+	delete(w.channels, thread)
+	w.client.Caches.RemoveChannel(thread)
+	w.mu.Unlock()
+
+	gone("an invite", w.chat(member, general, "https://discord.gg/ours "+theirs))
+	w.posted(modLog, "posted an invite to another server (discord.gg/theirs) in #general")
+	w.says(string(encode(w.sent())), "You have been warned: Automatic: posted an invite")
+	gone("a list of invites", w.chat(member, general, "discord.gg/ours discord.gg/ours2 discord.gg/ours3 discord.gg/ours4"))
+	gone("an expired invite", w.chat(member, general, "discord.com/invite/expired")) // right after, so no second warning
+	warned(member, 1)
+
+	// Edited in, or forwarded. Discord also sends an update when an old message is pinned.
+	update := func(msg obj, content string, edited time.Time, forwarded ...discord.MessageSnapshot) {
+		id := msg["id"].(snowflake.ID)
+		w.client.EventManager.DispatchEvent(&events.GuildMessageUpdate{GenericGuildMessage: &events.GenericGuildMessage{
+			GenericEvent: events.NewGenericEvent(w.client, 0, 0), MessageID: id, ChannelID: general, GuildID: guildID,
+			Message: discord.Message{ID: id, ChannelID: general, Content: content, EditedTimestamp: &edited, MessageSnapshots: forwarded,
+				Author: discord.User{ID: member.id, Username: member.name}, Member: &discord.Member{}}}})
+	}
+	msg := w.chat(member, general, "hi")
+	update(msg, theirs, time.Now().Add(-time.Hour))
+	stays("an old message", msg)
+	update(msg, theirs, time.Now())
+	gone("an invite that was edited in", msg)
+	msg = w.chat(member, general, "")
+	update(msg, "", time.Now(), discord.MessageSnapshot{Message: discord.PartialMessage{Content: theirs}})
+	gone("a forwarded invite", msg)
+
+	// A flood is removed as a whole, with one warning. That counts like any other.
+	w.ok(owner, "/config automod", obj{"invites": false, "spam": true})
+	stays("an invite with only spam on", w.chat(other, general, theirs))
+	msg = w.chat(member, general, "typo")
+	for range 5 {
+		update(msg, "fixed", time.Now())
+	}
+	stays("a message that was edited often", msg)
+	flooder := &person{id: 14, name: "flo"}
+	w.people[flooder.id] = flooder
+	w.ok(owner, "/config warn-escalation", obj{"timeout_at": 1, "timeout_minutes": 1, "ban_at": 4})
+	var flood []obj
+	for i := range 12 {
+		flood = append(flood, w.chat(flooder, []snowflake.ID{general, support}[i%2], fmt.Sprint("m", i)))
+	}
+	for _, msg := range flood {
+		gone("a flood", msg)
+	}
+	warned(flooder, 1)
+	w.called(fmt.Sprintf("PATCH guilds/%d/members/%d", guildID, flooder.id))
+	w.posted(modLog, "Automatic: reached 1 warnings")
+
+	// The moderators hear of a punishment that fails.
+	w.client.Caches.AddRole(weak)
+	w.ok(owner, "/config warn-escalation", obj{"timeout_at": 0, "timeout_minutes": 1, "ban_at": 1})
+	late := &person{id: 15, name: "late"}
+	w.people[late.id] = late
+	for range 4 {
+		flood = append(flood, w.chat(late, general, "Buy now"))
+	}
+	gone("a repeated message", flood[len(flood)-1])
+	w.posted(modLog, "Escalation ban failed: I need the **Ban Members** permission")
+	w.client.Caches.AddRole(role)
+
+	w.ok(owner, "/config warn-escalation", obj{"timeout_at": 2, "timeout_minutes": 1, "ban_at": 4})
+	w.says(w.ok(owner, "/config automod", nil), "spam off, invites to other servers off")
+	for _, p := range []*person{member, other} {
+		w.ok(owner, "/case clear", obj{"user": p})
+	}
+	w.mu.Lock()
+	delete(w.people, flooder.id)
+	delete(w.people, late.id)
+	w.mu.Unlock()
 }
 
 func testLeveling(w *world) {
