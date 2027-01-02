@@ -292,6 +292,7 @@ Threshold is 2 from step 1.6.
 - [ ] 9.4 `/giveaway reroll giveaway:<it>` (`replace:` swaps a single winner) → a *different* winner (the other account), with a "Reroll!" announcement.
   (Only the current winners are excluded, so a second reroll may pick the first winner again.)
 - [ ] 9.5 Start another and `/giveaway end` it early → ends now. A giveaway with no entries → "No one entered".
+- [ ] 9.5b With two giveaways running, type part of one's prize in `/giveaway end` → only that one is suggested.
 - [ ] 9.5a Someone enters and then leaves the server → they can't win.
 - [ ] 9.6 `duration:10s` → error (at least 1 minute).
 
@@ -373,14 +374,15 @@ section are private to whoever ran the command.
 
 ## 14. Birthdays
 
-Announcements run at **09:00 server time**, checked at the top of each hour. Each server is announced
-at most once per local day, so do 14.2 and 14.3 within the same hour.
+Announcements run at **09:00 server time**, checked at the top of each hour and when someone sets their birthday to
+today. Each member is congratulated at most once per day.
 
 - [ ] 14.1 `/birthday set month:2 day:30` → "That date doesn't exist".
 - [ ] 14.2 Set your birthday to **today** (in the server timezone). `/birthday upcoming` → "today 🎉" next to you.
 - [ ] 14.3 If it's before 09:00 server time, use `/config timezone` to pick a timezone where it's already
-  **past 09:00 on the same date**. At the next top of the hour → "Happy birthday …" in `#birthdays` and you get `@Birthday`.
+  **past 09:00 on the same date**. Run 14.2 again → within seconds "Happy birthday …" in `#birthdays` and you get `@Birthday`.
 - [ ] 14.4 The following top of the hour → **no** second announcement.
+- [ ] 14.4a With the other account, set a birthday of **today** too → only that account is congratulated.
 - [ ] 14.5 About 24h later the Birthday role is removed (spot-check later).
 - [ ] 14.6 `/birthday set month:2 day:29` → accepted (leap day; announced on Feb 28 in other years).
 - [ ] 14.7 `/birthday remove` → gone from `/birthday upcoming`. Set `/config timezone` back to yours.

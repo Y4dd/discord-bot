@@ -21,18 +21,15 @@ func TestDueDateUsesServerTimezone(t *testing.T) {
 		t.Skip(err)
 	}
 	now := time.Date(2026, 3, 1, 0, 30, 0, 0, time.UTC) // 09:30 Mar 1 in Tokyo, 00:30 in UTC
-	if _, due := DueDate(now, time.UTC, ""); due {
+	if _, due := DueDate(now, time.UTC); due {
 		t.Error("UTC server should not be due at 00:30")
 	}
-	local, due := DueDate(now, tokyo, "")
+	local, due := DueDate(now, tokyo)
 	if !due || local.Day() != 1 {
 		t.Errorf("Tokyo server should be due for Mar 1, got %v %v", local, due)
 	}
-	if _, due := DueDate(now, tokyo, "2026-03-01"); due {
-		t.Error("already announced today")
-	}
 	// Bot was offline at 09:00: still announces later the same local day.
-	if _, due := DueDate(time.Date(2026, 3, 1, 14, 0, 0, 0, time.UTC), time.UTC, "2026-02-28"); !due {
+	if _, due := DueDate(time.Date(2026, 3, 1, 14, 0, 0, 0, time.UTC), time.UTC); !due {
 		t.Error("late run should still announce")
 	}
 }

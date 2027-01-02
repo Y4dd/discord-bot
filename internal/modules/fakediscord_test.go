@@ -107,6 +107,7 @@ type world struct {
 	playing   bool
 	noEvents  bool // the bot may not create events
 	botLacks  discord.Permissions
+	down      bool          // messages can't be posted because Discord has problems
 	noUnban   bool          // the bot may not lift bans
 	holdEdits chan struct{} // while set, edits of messages wait for it to close, as when there are too many
 	logs      []string
@@ -350,6 +351,9 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 	case "POST channels messages 3":
 		if w.channels[id(1)] == nil {
 			return missing(10003)
+		}
+		if w.down {
+			return 503, nil
 		}
 		if to, ok := w.channels[id(1)]["recipient"].(snowflake.ID); ok && w.people[to] != nil && w.people[to].noDMs {
 			return 403, obj{"code": 50007, "message": "Cannot send messages to this user"}

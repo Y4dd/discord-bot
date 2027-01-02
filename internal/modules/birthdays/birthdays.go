@@ -84,12 +84,15 @@ func NextTick(now time.Time) time.Time {
 	return now.Truncate(time.Hour).Add(time.Hour)
 }
 
-// DueDate reports whether a guild should be announced now: it is at or past the announcement hour
-// locally, and that local date hasn't been announced yet. It returns the local date.
-func DueDate(now time.Time, loc *time.Location, lastRun string) (time.Time, bool) {
+// DueDate returns the local date, and whether it is at or past the hour to announce that day's birthdays.
+func DueDate(now time.Time, loc *time.Location) (time.Time, bool) {
 	local := now.In(loc)
-	date := local.Format("2006-01-02")
-	return local, local.Hour() >= announceAt && date != lastRun
+	return local, local.Hour() >= announceAt
+}
+
+// calendarDay is the local date as a plain day, to compare with nextOccurrence.
+func calendarDay(local time.Time) time.Time {
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
 }
 
 // ValidDate reports whether month/day exists (Feb 29 allowed).
@@ -103,11 +106,21 @@ func (m *Module) set(d discord.SlashCommandInteractionData, e *handler.CommandEv
 	if !ValidDate(month, day) {
 		return app.Errorf("That date doesn't exist.")
 	}
+	cfg, err := m.app.Settings.Get(e.Ctx, *e.GuildID())
+	if err != nil {
+		return err
+	}
 	if _, err := m.app.DB.ExecContext(e.Ctx,
 		`INSERT INTO birthdays (guild_id, user_id, month, day) VALUES (?, ?, ?, ?)
 		 ON CONFLICT (guild_id, user_id) DO UPDATE SET month = excluded.month, day = excluded.day`,
 		int64(*e.GuildID()), int64(e.User().ID), month, day); err != nil {
 		return err
+	}
+	if now := time.Now(); nextOccurrence(calendarDay(now.In(cfg.Loc())), month, day).Equal(calendarDay(now.In(cfg.Loc()))) {
+		// It's today, and the others may have been announced already, so look again now.
+		if _, err := m.app.Scheduler.Schedule(e.Ctx, jobTick, now, nil, scheduler.ScheduleOpts{Key: tickKey}); err != nil {
+			return err
+		}
 	}
 	return e.CreateMessage(app.Success("Birthday set to **%s %d**. 🎂", time.Month(month), day))
 }
@@ -133,9 +146,7 @@ func (m *Module) upcoming(_ discord.SlashCommandInteractionData, e *handler.Comm
 	if err != nil {
 		return err
 	}
-	// Dates are compared as plain calendar days, using the server's local date for "today".
-	now := time.Now().In(cfg.Loc())
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	today := calendarDay(time.Now().In(cfg.Loc()))
 	var list []bd
 	for rows.Next() {
 		var uid int64
@@ -189,50 +200,45 @@ func (m *Module) runTick(ctx context.Context, _ scheduler.Job) error {
 	if _, err := m.app.Scheduler.Schedule(ctx, jobTick, NextTick(now), nil, scheduler.ScheduleOpts{Key: tickKey}); err != nil {
 		return err
 	}
-	rows, err := m.app.DB.QueryContext(ctx,
-		`SELECT DISTINCT b.guild_id, COALESCE(r.date, '') FROM birthdays b LEFT JOIN birthday_runs r ON r.guild_id = b.guild_id`)
+	// Two days, because the date is a local one. Kept any longer it would give away birthdays that were removed.
+	if _, err := m.app.DB.ExecContext(ctx, `DELETE FROM birthday_greetings WHERE date < ?`, now.AddDate(0, 0, -2).UTC().Format(time.DateOnly)); err != nil {
+		return err
+	}
+	rows, err := m.app.DB.QueryContext(ctx, `SELECT DISTINCT guild_id FROM birthdays`)
 	if err != nil {
 		return err
 	}
-	type guildRun struct {
-		id   snowflake.ID
-		last string
-	}
-	var guilds []guildRun
+	var guilds []snowflake.ID
 	for rows.Next() {
 		var g int64
-		var last string
-		if err := rows.Scan(&g, &last); err != nil {
+		if err := rows.Scan(&g); err != nil {
 			rows.Close()
 			return err
 		}
-		guilds = append(guilds, guildRun{snowflake.ID(g), last})
+		guilds = append(guilds, snowflake.ID(g))
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 
 	for _, g := range guilds {
-		cfg, err := m.app.Settings.Get(ctx, g.id)
+		cfg, err := m.app.Settings.Get(ctx, g)
 		if err != nil || cfg.BirthdayChannel == 0 {
 			continue
 		}
-		local, due := DueDate(now, cfg.Loc(), g.last)
+		local, due := DueDate(now, cfg.Loc())
 		if !due {
 			continue
 		}
-		if err := m.announce(ctx, g.id, cfg, local); err != nil {
-			m.app.Logger.Warn("birthday announcement", slog.Any("err", err), slog.String("guild", g.id.String()))
-			continue // retried next tick
-		}
-		if _, err := m.app.DB.ExecContext(ctx,
-			`INSERT INTO birthday_runs (guild_id, date) VALUES (?, ?) ON CONFLICT (guild_id) DO UPDATE SET date = excluded.date`,
-			int64(g.id), local.Format("2006-01-02")); err != nil {
-			return err
+		if err := m.announce(ctx, g, cfg, local); err != nil {
+			m.app.Logger.Warn("birthday announcement", slog.Any("err", err), slog.String("guild", g.String())) // retried next tick
 		}
 	}
 	return nil
 }
 
-// announce posts today's birthdays (local date) for one guild and grants the birthday role.
+// announce posts today's birthdays (local date) that weren't posted yet for one guild and grants the birthday role.
 func (m *Module) announce(ctx context.Context, guildID snowflake.ID, cfg guildcfg.Settings, local time.Time) error {
 	query := `SELECT user_id FROM birthdays WHERE guild_id = ? AND month = ? AND day = ?`
 	args := []any{int64(guildID), int(local.Month()), local.Day()}
@@ -240,7 +246,9 @@ func (m *Module) announce(ctx context.Context, guildID snowflake.ID, cfg guildcf
 		query = `SELECT user_id FROM birthdays WHERE guild_id = ? AND month = 2 AND day IN (28, 29)`
 		args = []any{int64(guildID)}
 	}
-	rows, err := m.app.DB.QueryContext(ctx, query, args...)
+	date := local.Format(time.DateOnly)
+	query += ` AND NOT EXISTS (SELECT 1 FROM birthday_greetings g WHERE g.guild_id = birthdays.guild_id AND g.user_id = birthdays.user_id AND g.date = ?)`
+	rows, err := m.app.DB.QueryContext(ctx, query, append(args, date)...)
 	if err != nil {
 		return err
 	}
@@ -285,7 +293,16 @@ func (m *Module) announce(ctx context.Context, guildID snowflake.ID, cfg guildcf
 		Content:         fmt.Sprintf("🎂 Happy birthday %s! 🎉", strings.Join(mentions, ", ")),
 		AllowedMentions: &discord.AllowedMentions{Users: present},
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	for _, u := range present {
+		if _, err := m.app.DB.ExecContext(ctx, `INSERT OR REPLACE INTO birthday_greetings (guild_id, user_id, date) VALUES (?, ?, ?)`,
+			int64(guildID), int64(u), date); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *Module) runUnrole(_ context.Context, job scheduler.Job) error {
