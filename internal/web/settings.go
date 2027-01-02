@@ -98,13 +98,9 @@ func (s *Server) updateSettings(r *request) (any, error) {
 }
 
 func applyPatch(cur guildcfg.Settings, patch map[string]json.RawMessage) (guildcfg.Settings, error) {
-	next := cur
-	// JSON decoding reuses slices and merges maps, which would modify cur: start these from scratch.
-	if _, ok := patch["auto_roles"]; ok {
-		next.AutoRoles = nil
-	}
+	next := cur.Clone() // decoding writes into existing lists and maps, and the checks compare with cur's
 	if _, ok := patch["level_rewards"]; ok {
-		next.LevelRewards = nil
+		next.LevelRewards = nil // replaced, not merged
 	}
 	data, err := json.Marshal(patch)
 	if err != nil {

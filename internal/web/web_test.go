@@ -272,12 +272,15 @@ func TestSettings(t *testing.T) {
 		t.Errorf("automod_spam is %v", v)
 	}
 
+	c.want(200, "PATCH", guild+"/settings", `{"auto_roles":["500000000000000003"]}`)
+
 	before := jsonString(get())
 	for _, bad := range []string{
 		`{"timezone":"Mars/Olympus"}`, `{"nope":1}`, `{"warn_timeout_at":9}`, `{"starboard_threshold":101}`,
 		`{"welcome_channel":"400000000000000010"}`, `{"welcome_channel":"123"}`, `{"member_log_channel":"123"}`, `{"music_open":"yes"}`,
 		`{"music_open":true,"auto_roles":["500000000000000002"]}`, // above the bot's role
 		`{"level_rewards":{"0":"500000000000000003"}}`, `[]`,
+		`{"Auto_Roles":["500000000000000002"]}`, `{"Level_Rewards":{"10":"500000000000000002"}}`, // JSON keys match in any case
 	} {
 		c.want(400, "PATCH", guild+"/settings", bad)
 	}
