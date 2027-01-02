@@ -36,7 +36,7 @@ func TestEndToEnd(t *testing.T) {
 	}{
 		{"setup", testSetup}, {"config", testConfig}, {"moderation", testModeration}, {"onboarding", testOnboarding},
 		{"roles", testRoles}, {"leveling", testLeveling}, {"events", testEvents}, {"event changes", testEventChanges}, {"music", testMusic}, {"playlists", testPlaylists},
-		{"starboard", testStarboard}, {"giveaways", testGiveaways}, {"reminders", testReminders}, {"tickets", testTickets},
+		{"starboard", testStarboard}, {"giveaways", testGiveaways}, {"giveaway outage", testGiveawayOutage}, {"reminders", testReminders}, {"tickets", testTickets},
 		{"birthdays", testBirthdays}, {"rest", testRest},
 	} {
 		t.Run(part.name, func(t *testing.T) {
@@ -411,6 +411,12 @@ func testRoles(w *world) {
 		w.t.Errorf("panel suggestions = %v", got)
 	}
 	w.ok(owner, "/rolepanel create", obj{"title": "Any", "style": "dropdown"})
+	if _, err := w.app.DB.Exec(`UPDATE role_panels SET title = ? WHERE id = 1`, "Colors"+strings.Repeat("s", 94)); err != nil { // the longest title
+		w.t.Fatal(err)
+	}
+	if got := w.complete(owner, "/rolepanel delete", "panel", "color"); len(got) != 1 || len([]rune(got[0].(obj)["name"].(string))) != 100 {
+		w.t.Errorf("suggestions for a long title = %v", got)
+	}
 	w.ok(owner, "/rolepanel add", obj{"panel": 3, "role": red})
 	w.ok(owner, "/rolepanel add", obj{"panel": 3, "role": blue})
 	w.says(w.clickOK(member, "/role-choose/3"), `"default":true`) // blue, which the member has
@@ -957,6 +963,9 @@ func testGiveaways(w *world) {
 	if len(w.complete(owner, "/giveaway end", "giveaway", "")) != 1 {
 		w.t.Error("no giveaway suggestion")
 	}
+	if len(w.complete(owner, "/giveaway end", "giveaway", "nitro")) != 0 || len(w.complete(owner, "/giveaway end", "giveaway", "noth")) != 1 {
+		w.t.Error("giveaway suggestions ignore what was typed")
+	}
 	w.says(w.ok(owner, "/giveaway end", obj{"giveaway": 2}), "Ended giveaway #2")
 	w.posted(general, "No one entered")
 
@@ -1004,6 +1013,37 @@ func testGiveaways(w *world) {
 			w.ok(owner, "/giveaway reroll", obj{"giveaway": 4, "replace": p})
 			break
 		}
+	}
+}
+
+// Winners are told once Discord works again. After a reroll in the meantime, only the new ones are.
+func testGiveawayOutage(w *world) {
+	outage := func(on bool) {
+		w.mu.Lock()
+		w.down, w.logs = on, nil // the warnings are expected
+		w.mu.Unlock()
+	}
+	draw := func(prize string) int {
+		w.ok(owner, "/giveaway start", obj{"prize": prize, "duration": "1h"})
+		w.clickOK(member, "Enter")
+		w.clickOK(other, "Enter")
+		outage(true)
+		w.due("giveaways.end")
+		outage(false)
+		var id int
+		if err := w.app.DB.QueryRow(`SELECT MAX(id) FROM giveaways WHERE status = 'ended'`).Scan(&id); err != nil {
+			w.t.Fatal(err)
+		}
+		return id
+	}
+	draw("Lamp")
+	w.due("giveaways.tell")
+	w.posted(general, "You won **Lamp**")
+
+	w.ok(owner, "/giveaway reroll", obj{"giveaway": draw("Chair")})
+	var waiting int
+	if err := w.app.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE type = 'giveaways.tell'`).Scan(&waiting); err != nil || waiting != 0 {
+		w.t.Errorf("%d old results are still going to be announced, %v", waiting, err)
 	}
 }
 
@@ -1151,6 +1191,15 @@ func testBirthdays(w *world) {
 	if n := len(w.inChannel(system)); n != said {
 		w.t.Error("announced twice")
 	}
+	// Someone who adds theirs after the announcement is congratulated too, but only once.
+	for range 2 {
+		w.ok(other, "/birthday set", obj{"month": int(now.Month()), "day": now.Day()})
+		w.app.Scheduler.RunDue(w.t.Context())
+	}
+	if said2 := w.inChannel(system)[said:]; len(said2) != 1 || !strings.Contains(text(said2[0], "content"), other.id.String()) || strings.Contains(text(said2[0], "content"), member.id.String()) {
+		w.t.Errorf("after a late birthday: %v", said2)
+	}
+	w.ok(other, "/birthday remove", nil)
 	w.due("birthdays.unrole")
 	if slices.Contains(member.roles, blue) {
 		w.t.Error("the birthday role stayed")

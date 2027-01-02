@@ -21,7 +21,10 @@ import (
 	"github.com/Y4dd/jester/internal/scheduler"
 )
 
-const jobEnd = "giveaways.end"
+const (
+	jobEnd  = "giveaways.end"
+	jobTell = "giveaways.tell" // announces a result that couldn't be posted right away
+)
 
 type Module struct {
 	app *app.App
@@ -83,7 +86,7 @@ func (m *Module) Register(r handler.Router) {
 }
 
 func (m *Module) Jobs() map[string]scheduler.HandlerFunc {
-	return map[string]scheduler.HandlerFunc{jobEnd: m.runEnd}
+	return map[string]scheduler.HandlerFunc{jobEnd: m.runEnd, jobTell: m.runTell}
 }
 
 // ---- storage ----
@@ -275,11 +278,33 @@ func (m *Module) finish(ctx context.Context, guildID snowflake.ID, id int64) err
 	if err := m.saveResult(ctx, g); err != nil {
 		return err
 	}
-	// The result is saved, so a retry of the job would stop early: log instead. /giveaway reroll still works.
 	if err := m.announce(g, len(entries), "", g.WinnerIDs); err != nil {
 		m.app.Logger.Warn("announce giveaway result", slog.Any("err", err), slog.Int64("giveaway", g.ID))
+		// The result is saved, so running this job again would stop early. Announcing gets its own.
+		_, err = m.app.Scheduler.Schedule(ctx, jobTell, time.Now().Add(time.Minute), map[string]int64{"id": g.ID},
+			scheduler.ScheduleOpts{GuildID: guildID, Key: tellKey(g.ID)})
+		return err
 	}
 	return nil
+}
+
+func tellKey(id int64) string { return fmt.Sprintf("giveaway-tell:%d", id) }
+
+func (m *Module) runTell(ctx context.Context, job scheduler.Job) error {
+	var p struct{ ID int64 }
+	if err := job.Decode(&p); err != nil {
+		return nil
+	}
+	defer m.mu.Lock(job.GuildID)()
+	g, err := m.load(ctx, p.ID)
+	if err != nil || g == nil {
+		return err
+	}
+	err = m.announce(g, m.entryCount(ctx, g.ID), "", g.WinnerIDs)
+	if app.IsNotFound(err) || app.IsForbidden(err) { // the channel is gone or closed to the bot
+		return nil
+	}
+	return err
 }
 
 func (m *Module) saveResult(ctx context.Context, g *giveaway) error {
@@ -409,6 +434,10 @@ func (m *Module) reroll(d discord.SlashCommandInteractionData, e *handler.Comman
 	if err := m.saveResult(e.Ctx, g); err != nil {
 		return err
 	}
+	// Announcing the first draw may still be waiting for a retry, and those winners are out of date now.
+	if _, err := m.app.Scheduler.CancelKey(e.Ctx, tellKey(g.ID)); err != nil {
+		return err
+	}
 	if err := m.announce(g, len(entries), "🔄 Reroll! ", fresh); err != nil {
 		return err
 	}
@@ -418,21 +447,10 @@ func (m *Module) reroll(d discord.SlashCommandInteractionData, e *handler.Comman
 func (m *Module) autocomplete(status string) handler.AutocompleteHandler {
 	return func(e *handler.AutocompleteEvent) error {
 		rows, err := m.app.DB.QueryContext(e.Ctx,
-			`SELECT id, prize FROM giveaways WHERE guild_id = ? AND status = ? ORDER BY id DESC LIMIT 25`, int64(*e.GuildID()), status)
+			`SELECT id, prize FROM giveaways WHERE guild_id = ? AND status = ? ORDER BY id DESC`, int64(*e.GuildID()), status)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		var choices []discord.AutocompleteChoice
-		for rows.Next() {
-			var id int64
-			var prize string
-			if err := rows.Scan(&id, &prize); err != nil {
-				return err
-			}
-			name := app.Truncate(fmt.Sprintf("#%d %s", id, prize), 100)
-			choices = append(choices, discord.AutocompleteChoiceInt{Name: name, Value: int(id)})
-		}
-		return e.AutocompleteResult(choices)
+		return app.NumberedChoices(e, rows, "giveaway")
 	}
 }

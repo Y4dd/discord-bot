@@ -335,24 +335,11 @@ func (m *Module) delete(d discord.SlashCommandInteractionData, e *handler.Comman
 }
 
 func (m *Module) autocomplete(e *handler.AutocompleteEvent) error {
-	rows, err := m.app.DB.QueryContext(e.Ctx, `SELECT id, title FROM role_panels WHERE guild_id = ? ORDER BY id DESC LIMIT 25`, int64(*e.GuildID()))
+	rows, err := m.app.DB.QueryContext(e.Ctx, `SELECT id, title FROM role_panels WHERE guild_id = ? ORDER BY id DESC`, int64(*e.GuildID()))
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	query := strings.ToLower(e.Data.String("panel"))
-	var choices []discord.AutocompleteChoice
-	for rows.Next() {
-		var id int64
-		var title string
-		if err := rows.Scan(&id, &title); err != nil {
-			return err
-		}
-		if query == "" || strings.Contains(strings.ToLower(title), query) || strconv.FormatInt(id, 10) == query {
-			choices = append(choices, discord.AutocompleteChoiceInt{Name: fmt.Sprintf("#%d %s", id, title), Value: int(id)})
-		}
-	}
-	return e.AutocompleteResult(choices)
+	return app.NumberedChoices(e, rows, "panel")
 }
 
 // checkSelfAssignable is asked again on every click, because a role can get more permissions after it was added to a panel.
