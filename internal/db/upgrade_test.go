@@ -1,0 +1,63 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/pressly/goose/v3"
+)
+
+// An existing database is copied before its layout changes. A new one, or one that is up to date, is not.
+func TestBackupBeforeUpgrade(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "bot.db")
+	old, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := goose.NewProvider(goose.DialectSQLite3, old, mustSub(migrations, "migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 14); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`INSERT INTO jobs (guild_id, type, run_at, payload) VALUES (1, 'marker', 0, '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+
+	copied := filepath.Join(backupDir(path), "before-upgrade-from-14.db")
+	for range 2 { // the second time it is up to date
+		conn, err := Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		if files, err := os.ReadDir(backupDir(path)); err != nil || len(files) != 1 {
+			t.Fatalf("backups: %v, %v", files, err)
+		}
+	}
+	before, err := sql.Open("sqlite", "file:"+copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer before.Close()
+	var jobs, newTables int
+	if err := before.QueryRow(`SELECT (SELECT COUNT(*) FROM jobs), (SELECT COUNT(*) FROM sqlite_master WHERE name = 'saved_queues')`).Scan(&jobs, &newTables); err != nil || jobs != 1 || newTables != 0 {
+		t.Errorf("copy has %d jobs and %d new tables, %v", jobs, newTables, err)
+	}
+
+	fresh := filepath.Join(t.TempDir(), "bot.db")
+	conn, err := Open(ctx, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if _, err := os.Stat(backupDir(fresh)); !os.IsNotExist(err) {
+		t.Errorf("a new database was backed up: %v", err)
+	}
+}

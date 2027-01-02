@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/disgoorg/disgo/bot"
@@ -72,11 +73,6 @@ func (m *Module) plan(ctx context.Context, guildID, userID snowflake.ID) ([]step
 	}
 	var system snowflake.ID
 	if g, ok := m.app.Client.Caches.Guild(guildID); ok {
-		cfg.Forget(func(id snowflake.ID) bool { // offer to replace channels that were deleted while the bot was offline
-			_, isChannel := m.app.Client.Caches.Channel(id)
-			_, isRole := m.app.Client.Caches.Role(guildID, id)
-			return !isChannel && !isRole
-		})
 		system = m.systemChannel(g.Guild)
 	}
 	return recommended(cfg, guildID, m.app.Client.ID(), system, tz), nil
@@ -172,19 +168,44 @@ func (m *Module) Listeners() []bot.EventListener {
 	return []bot.EventListener{
 		app.AsyncListener(m.app.Logger, m.onGuildJoin),
 		app.AsyncListener(m.app.Logger, func(e *events.GuildChannelDelete) {
-			m.forget(e.GuildID, e.ChannelID, "The channel **#"+e.Channel.Name()+"**")
+			m.forget(e.GuildID, []snowflake.ID{e.ChannelID}, "The channel **#"+e.Channel.Name()+"** was deleted, and I was using it")
 		}),
 		app.AsyncListener(m.app.Logger, func(e *events.RoleDelete) {
-			m.forget(e.GuildID, e.RoleID, "The role **"+e.Role.Name+"**")
+			m.forget(e.GuildID, []snowflake.ID{e.RoleID}, "The role **"+e.Role.Name+"** was deleted, and I was using it")
 		}),
+		app.AsyncListener(m.app.Logger, m.forgetMissing),
 	}
 }
 
-// forget clears the settings that used a deleted channel or role and reports it in the mod log. Left alone, they
+// forgetMissing handles channels and roles that were deleted while the bot was offline.
+func (m *Module) forgetMissing(e *events.GuildReady) {
+	cfg, err := m.app.Settings.Get(context.Background(), e.GuildID)
+	if err != nil {
+		m.app.Logger.Error("look for deleted channels and roles", slog.Any("err", err), slog.String("guild", e.GuildID.String()))
+		return
+	}
+	var gone []snowflake.ID
+	cfg.Forget(func(id snowflake.ID) bool {
+		_, isChannel := m.app.Client.Caches.Channel(id)
+		_, isRole := m.app.Client.Caches.Role(e.GuildID, id)
+		if !isChannel && !isRole {
+			// Only a 404 counts: a channel can also be missing here because the bot may not see it.
+			if _, err := m.app.Client.Rest.GetChannel(id); app.IsNotFound(err) {
+				gone = append(gone, id)
+			}
+		}
+		return false
+	})
+	if len(gone) > 0 {
+		m.forget(e.GuildID, gone, "Something I was using was deleted while I was offline")
+	}
+}
+
+// forget clears the settings that used deleted channels or roles and reports it in the mod log. Left alone, they
 // would look configured while doing nothing.
-func (m *Module) forget(guildID, id snowflake.ID, what string) {
+func (m *Module) forget(guildID snowflake.ID, ids []snowflake.ID, what string) {
 	ctx := context.Background()
-	gone := func(other snowflake.ID) bool { return other == id }
+	gone := func(id snowflake.ID) bool { return slices.Contains(ids, id) }
 	cfg, err := m.app.Settings.Get(ctx, guildID)
 	if err == nil && len(cfg.Forget(gone)) == 0 {
 		return
@@ -202,7 +223,7 @@ func (m *Module) forget(guildID, id snowflake.ID, what string) {
 	}
 	if _, err := m.app.Client.Rest.CreateMessage(cfg.ModLogChannel, discord.MessageCreate{
 		Embeds: []discord.Embed{{Title: "Settings changed", Color: app.ColorWarn,
-			Description: what + " was deleted, and I was using it:\n• " + strings.Join(changes, "\n• ") + "\n\nUse `/config` to pick another one."}},
+			Description: what + ":\n• " + strings.Join(changes, "\n• ") + "\n\nUse `/config` to pick another one."}},
 		AllowedMentions: &discord.AllowedMentions{},
 	}); err != nil {
 		m.app.Logger.Warn("report deleted channel or role", slog.Any("err", err), slog.String("guild", guildID.String()))

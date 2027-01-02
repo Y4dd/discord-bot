@@ -180,13 +180,13 @@ func (s *Settings) Forget(gone func(snowflake.ID) bool) []string {
 	}
 	if n := len(s.AutoRoles); n > 0 {
 		if s.AutoRoles = slices.DeleteFunc(s.AutoRoles, gone); len(s.AutoRoles) < n {
-			changes = append(changes, "New members don't get that role.")
+			changes = append(changes, "New members no longer get the deleted role.")
 		}
 	}
 	if n := len(s.LevelRewards); n > 0 {
 		maps.DeleteFunc(s.LevelRewards, func(_ int, role snowflake.ID) bool { return gone(role) })
 		if len(s.LevelRewards) < n {
-			changes = append(changes, "It is no longer a level reward.")
+			changes = append(changes, "The deleted role is no longer a level reward.")
 		}
 	}
 	return changes

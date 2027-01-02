@@ -110,7 +110,33 @@ func testSetup(w *world) {
 	if got := w.settings(); got.StarboardChannel != 0 || got.DJRole != 0 || got.ModLogChannel != s.ModLogChannel {
 		w.t.Errorf("settings after deleting the starboard and the DJ role: %+v", got)
 	}
-	w.client.Caches.RemoveChannel(s.ModLogChannel) // deleted while the bot was offline
+
+	// The same for what was deleted while the bot was offline, but not for a channel it just can't see.
+	ready := func() {
+		w.client.EventManager.DispatchEvent(&events.GuildReady{GenericGuild: &events.GenericGuild{GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID}, Guild: g})
+	}
+	if _, err := w.app.Settings.Update(w.t.Context(), guildID, func(s *guildcfg.Settings) {
+		s.TicketLogChannel, s.StarboardChannel, s.AutoRoles = staffRoom, 404, []snowflake.ID{405, red}
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+	staff, _ := w.client.Caches.Channel(staffRoom)
+	w.client.Caches.RemoveChannel(staffRoom)
+	ready()
+	w.posted(s.ModLogChannel, "deleted while I was offline")
+	if got := w.settings(); got.StarboardChannel != 0 || !slices.Equal(got.AutoRoles, []snowflake.ID{red}) || got.TicketLogChannel != staffRoom || got.WelcomeChannel != system {
+		w.t.Errorf("settings after coming back online: %+v", got)
+	}
+	w.client.Caches.AddChannel(staff)
+	if _, err := w.app.Settings.Update(w.t.Context(), guildID, func(s *guildcfg.Settings) { s.TicketLogChannel, s.AutoRoles = 0, nil }); err != nil {
+		w.t.Fatal(err)
+	}
+	w.client.Caches.RemoveChannel(s.ModLogChannel)
+	w.mu.Lock()
+	delete(w.channels, s.ModLogChannel)
+	w.mu.Unlock()
+	ready()
+	w.eventually("the deleted mod log to be forgotten", func() bool { return w.settings().ModLogChannel == 0 })
 	offer := w.ok(owner, "/setup", nil)
 	w.says(offer, "#mod-log")
 	w.says(offer, "#starboard")

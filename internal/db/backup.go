@@ -25,7 +25,7 @@ const (
 // until ctx is cancelled. The age of the newest snapshot decides when the next one is due,
 // so restarts neither skip nor repeat backups.
 func RunBackups(ctx context.Context, conn *sql.DB, dbPath string, logger *slog.Logger) {
-	dir := filepath.Join(filepath.Dir(dbPath), "backups")
+	dir := backupDir(dbPath)
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
@@ -47,11 +47,8 @@ func RunBackups(ctx context.Context, conn *sql.DB, dbPath string, logger *slog.L
 // backupIfDue writes a snapshot unless a recent one exists, then prunes old ones.
 // It returns the new snapshot's path, or "" when none was due.
 func backupIfDue(ctx context.Context, conn *sql.DB, dir string, now time.Time) (string, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
 	names, err := listBackups(dir)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return "", err
 	}
 	if len(names) > 0 {
@@ -62,17 +59,9 @@ func backupIfDue(ctx context.Context, conn *sql.DB, dir string, now time.Time) (
 		}
 	}
 
-	// Write under a temporary name so an interrupted backup never looks like a good one.
-	tmp := filepath.Join(dir, "partial.db")
-	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
-		return "", err
-	}
-	if _, err := conn.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
-		return "", fmt.Errorf("snapshot: %w", err)
-	}
 	name := backupPrefix + now.UTC().Format(backupLayout) + backupSuffix
 	path := filepath.Join(dir, name)
-	if err := os.Rename(tmp, path); err != nil {
+	if err := snapshot(ctx, conn, dir, name); err != nil {
 		return "", err
 	}
 
@@ -83,6 +72,24 @@ func backupIfDue(ctx context.Context, conn *sql.DB, dir string, now time.Time) (
 		}
 	}
 	return path, nil
+}
+
+func backupDir(dbPath string) string { return filepath.Join(filepath.Dir(dbPath), "backups") }
+
+// snapshot copies the database to dir/name, replacing what was there.
+func snapshot(ctx context.Context, conn *sql.DB, dir, name string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	// Write under a temporary name so an interrupted backup never looks like a good one.
+	tmp := filepath.Join(dir, "partial.db")
+	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
+		return fmt.Errorf("snapshot: %w", err)
+	}
+	return os.Rename(tmp, filepath.Join(dir, name))
 }
 
 // listBackups returns the snapshot file names in dir, oldest first. Other files are ignored,
