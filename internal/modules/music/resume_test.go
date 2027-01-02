@@ -113,3 +113,52 @@ func TestBrokenStreamResumes(t *testing.T) {
 		})
 	}
 }
+
+// yt-dlp leaves 85 MB in /tmp each time it is killed, so stopping it has to let it clean up.
+func TestStoppedDownloadCleansUp(t *testing.T) {
+	dir := t.TempDir()
+	unpacked := filepath.Join(dir, "unpacked")
+	ytdlp, ffmpeg := filepath.Join(dir, "yt-dlp"), filepath.Join(dir, "ffmpeg")
+	for path, script := range map[string]string{
+		ytdlp: "#!/bin/sh\ntrap \"rmdir '" + unpacked + "'; exit\" TERM\nmkdir '" + unpacked + "'\n" +
+			"i=0; while [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done\n",
+		ffmpeg: "#!/bin/sh\nexec cat\n",
+	} {
+		if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := New(&app.App{Config: config.Config{YtDlpPath: ytdlp, FFmpegPath: ffmpeg}})
+	waitFor := func(what string, there bool) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(unpacked); (err == nil) == there {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
+		}
+	}
+
+	s, err := m.startStream(t.Context(), "x", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor("the download never started", true)
+	s.Close()
+	waitFor("a skipped song left its files behind", false)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := m.resolver.Resolve(ctx, "x", false, 1)
+		done <- err
+	}()
+	waitFor("the lookup never started", true)
+	cancel()
+	waitFor("a cancelled lookup left its files behind", false)
+	if err := <-done; err == nil {
+		t.Error("a cancelled lookup gave a result")
+	}
+}

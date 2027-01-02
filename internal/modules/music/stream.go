@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -37,11 +38,20 @@ type audioStream struct {
 	err    error       // set before frames is closed
 }
 
+// ytdlpCommand prepares a yt-dlp run that is asked to stop when ctx ends, rather than killed: it unpacks itself
+// into 85 MB of temporary files, which it only removes (along with its own child process) if it can exit by itself.
+func ytdlpCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 5 * time.Second // then it is killed after all
+	return cmd
+}
+
 // startStream starts playing source (a page URL or "ytsearch1:<query>") from position seek.
 func (m *Module) startStream(parent context.Context, source string, seek time.Duration, volume int) (*audioStream, error) {
 	ctx, cancel := context.WithCancel(parent)
 
-	ytdlp := exec.CommandContext(ctx, m.app.Config.YtDlpPath,
+	ytdlp := ytdlpCommand(ctx, m.app.Config.YtDlpPath,
 		"-f", "bestaudio/best", "--no-playlist",
 		"--playlist-items", "1", // a link to a list, say an album on an artist's page, would play as one endless song
 		"--no-warnings", "--quiet", "--no-part", "-o", "-", "--", source)
@@ -110,7 +120,7 @@ func (m *Module) startStream(parent context.Context, source string, seek time.Du
 				break loop
 			}
 		}
-		// Always reap both processes (CommandContext kills them on cancel).
+		// Always reap both processes (both are stopped on cancel).
 		ffErr := ffmpeg.Wait()
 		ytErr := ytdlp.Wait()
 		if ctx.Err() != nil || s.err != nil {

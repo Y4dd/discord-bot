@@ -167,7 +167,7 @@ func (r *Resolver) ytdlpInfo(ctx context.Context, target string, src Source, ful
 	if fullPlaylist {
 		playlistFlag = "--yes-playlist"
 	}
-	cmd := exec.CommandContext(ctx, r.ytdlp, "-J", "--flat-playlist", playlistFlag, "--no-warnings",
+	cmd := ytdlpCommand(ctx, r.ytdlp, "-J", "--flat-playlist", playlistFlag, "--no-warnings",
 		"--playlist-end", fmt.Sprint(maxPlaylistTracks), "--", target)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
