@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
@@ -50,6 +51,8 @@ func (m *Module) Listeners() []bot.EventListener {
 	return append(app.OnAdmitted(m.app.Logger, m.giveAutoRoles),
 		app.AsyncListener(m.app.Logger, m.onJoin),
 		app.AsyncListener(m.app.Logger, m.onLeave),
+		app.AsyncListener(m.app.Logger, m.admitMissed),
+		app.AsyncListener(m.app.Logger, func(e *events.GuildJoin) { m.handledUntil(e.GuildID, time.Now()) }),
 	)
 }
 
@@ -78,6 +81,9 @@ func (m *Module) giveAutoRoles(e *events.GenericGuildMember) {
 
 func (m *Module) onJoin(e *events.GuildMemberJoin) {
 	guildID := e.GuildID
+	if at := e.Member.JoinedAt; at != nil {
+		m.handledUntil(guildID, *at)
+	}
 	cfg, err := m.app.Settings.Get(context.Background(), guildID)
 	if err != nil || cfg.WelcomeChannel == 0 {
 		return

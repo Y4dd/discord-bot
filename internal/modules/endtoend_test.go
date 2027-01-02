@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/snowflake/v2"
@@ -374,6 +375,7 @@ func testOnboarding(w *world) {
 	w.client.EventManager.DispatchEvent(&events.GuildMemberLeave{GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID,
 		User: discord.User{ID: 12, Username: "max"}})
 	w.posted(system, "Bye max")
+	testMissedJoins(w)
 
 	w.ok(owner, "/verify-panel", obj{"message": "Click"})
 	w.says(w.clickOK(member, "Verify"), "verified")
@@ -383,6 +385,81 @@ func testOnboarding(w *world) {
 	w.says(w.clickOK(member, "Verify"), "already verified")
 	w.ok(owner, "/config verify", nil)
 	w.refused(w.click(member, "Verify"), "isn't configured")
+}
+
+// Who joined while the bot was offline gets their roles when it is back, and nobody else does.
+func testMissedJoins(w *world) {
+	const last = 1005 // more than Discord lists at once
+	until := time.Now().Add(-time.Hour)
+	joined := func(id int, at time.Time, pending bool) {
+		w.roster[id-1]["joined_at"], w.roster[id-1]["pending"] = at.Format(time.RFC3339Nano), pending
+	}
+	w.mu.Lock()
+	for id := range last {
+		w.roster = append(w.roster, obj{"user": obj{"id": fmt.Sprint(id + 1), "username": "x"}, "roles": []any{}})
+		joined(id+1, until.Add(-time.Hour), false)
+	}
+	joined(1001, until.Add(time.Minute), false)
+	joined(1002, until.Add(time.Minute), true)
+	joined(1003, until, false) // handled last, before the bot went offline
+	joined(last, until.Add(time.Minute), false)
+	w.mu.Unlock()
+	defer func() { w.mu.Lock(); w.roster = nil; w.mu.Unlock() }()
+
+	guild := events.GenericGuild{GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID}
+	put := func(id int) string { return fmt.Sprintf("PUT guilds/%d/members/%d/roles/%d", guildID, id, red) }
+	given := func() (n int) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		for id := range last {
+			if slices.Contains(w.calls, put(id+1)) && id+1 != int(member.id) && id+1 != int(other.id) {
+				n++
+			}
+		}
+		return n
+	}
+	handled := func(want int64) {
+		w.t.Helper()
+		w.eventually("joins handled until then", func() bool {
+			var got int64
+			_ = w.app.DB.QueryRow(`SELECT until FROM joins_handled WHERE guild_id = ?`, guildID).Scan(&got)
+			return got >= want
+		})
+	}
+	forget := func() {
+		if _, err := w.app.DB.Exec(`DELETE FROM joins_handled`); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+
+	// The first time, there is nothing to compare with. The same goes for a server that adds the bot.
+	for _, e := range []bot.Event{&events.GuildReady{GenericGuild: &guild}, &events.GuildJoin{GenericGuild: &guild}} {
+		forget()
+		start := time.Now().Unix()
+		w.client.EventManager.DispatchEvent(e)
+		handled(start)
+	}
+	if n := given(); n != 0 {
+		w.t.Errorf("%d members who were already there got the role", n)
+	}
+
+	forget()
+	g := events.GenericGuildMember{GenericEvent: guild.GenericEvent, GuildID: guildID,
+		Member: discord.Member{GuildID: guildID, JoinedAt: &until, User: discord.User{ID: 1003, Username: "x", Bot: true}}}
+	w.client.EventManager.DispatchEvent(&events.GuildMemberJoin{GenericGuildMember: &g})
+	handled(until.Unix())
+	start := time.Now().Unix()
+	w.client.EventManager.DispatchEvent(&events.GuildReady{GenericGuild: &guild})
+	w.called(put(1001))
+	w.called(put(last))
+	handled(start) // not looked at again
+	time.Sleep(50 * time.Millisecond)
+	if n := given(); n != 2 {
+		w.t.Errorf("%d members got the role, want the 2 who joined while the bot was offline", n)
+	}
+	if m, ok := w.client.Caches.Member(guildID, 1002); !ok || !m.Pending {
+		w.t.Error("accepting the rules later won't be noticed")
+	}
 }
 
 func testRoles(w *world) {
