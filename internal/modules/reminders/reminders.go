@@ -125,6 +125,16 @@ func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.Comman
 		return app.Errorf("You already have %d reminders. Cancel some first.", maxPerUser)
 	}
 	p := payload{UserID: userID, ChannelID: e.Channel().ID(), Text: d.String("text"), DM: d.Bool("dm"), CreatedAt: now.Unix()}
+	if p.DM {
+		// Discord only tells whether someone accepts DMs when one is sent.
+		err := m.dm(userID, discord.MessageCreate{Content: "⏰ I'll remind you here " + app.Timestamp(at, "R") + "."})
+		if app.IsForbidden(err) {
+			return app.Errorf("I can't DM you. Allow direct messages in this server's privacy settings, or leave out `dm`.")
+		}
+		if err != nil {
+			return err
+		}
+	}
 	key := keyPrefix(guildID, userID) + e.ID().String()
 	id, err := m.app.Scheduler.Schedule(e.Ctx, jobFire, at, p, scheduler.ScheduleOpts{GuildID: guildID, Key: key})
 	if err != nil {
@@ -142,16 +152,24 @@ func (m *Module) fire(_ context.Context, job scheduler.Job) error {
 		discord.UserMention(p.UserID), app.Timestamp(time.Unix(p.CreatedAt, 0), "R"), strings.ReplaceAll(p.Text, "\n", "\n> "))
 	msg := discord.MessageCreate{Content: content, AllowedMentions: &discord.AllowedMentions{Users: []snowflake.ID{p.UserID}}}
 	if p.DM {
-		if ch, err := m.app.Client.Rest.CreateDMChannel(p.UserID); err == nil {
-			if _, err := m.app.Client.Rest.CreateMessage(ch.ID(), msg); err == nil {
-				return nil
-			}
+		if err := m.dm(p.UserID, msg); !app.IsForbidden(err) {
+			return err
 		}
-		// DMs closed: fall back to the channel.
+		// They closed their DMs. They asked for a private reminder, so don't post its text.
+		msg.Content = fmt.Sprintf("⏰ %s, a reminder you set %s is due, but you don't accept my DMs any more.",
+			discord.UserMention(p.UserID), app.Timestamp(time.Unix(p.CreatedAt, 0), "R"))
 	}
 	_, err := m.app.Client.Rest.CreateMessage(p.ChannelID, msg)
 	if app.IsForbidden(err) || app.IsNotFound(err) {
 		return nil // channel gone or no access: nothing more we can do
+	}
+	return err
+}
+
+func (m *Module) dm(userID snowflake.ID, msg discord.MessageCreate) error {
+	ch, err := m.app.Client.Rest.CreateDMChannel(userID)
+	if err == nil {
+		_, err = m.app.Client.Rest.CreateMessage(ch.ID(), msg)
 	}
 	return err
 }

@@ -72,6 +72,7 @@ type person struct {
 	name  string
 	perms discord.Permissions
 	roles []snowflake.ID
+	noDMs bool
 }
 
 // world is the whole bot running against a fake Discord that refuses whatever the real one would.
@@ -332,6 +333,9 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		if w.channels[id(1)] == nil {
 			return missing(10003)
 		}
+		if to, ok := w.channels[id(1)]["recipient"].(snowflake.ID); ok && w.people[to] != nil && w.people[to].noDMs {
+			return 403, obj{"code": 50007, "message": "Cannot send messages to this user"}
+		}
 		w.checkMessage(body, true, files)
 		if ref, ok := body["message_reference"].(obj); ok && ref["fail_if_not_exists"] != false &&
 			!slices.ContainsFunc(w.messages, func(m obj) bool { return fmt.Sprint(m["id"]) == ref["message_id"] }) {
@@ -380,10 +384,17 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		}
 		maps.Copy(ch, body)
 		return 200, ch
-	case "PUT channels permissions 4", "PUT channels thread-members 4", "DELETE channels permissions 4":
+	case "PUT channels permissions 4":
+		ch := w.channels[id(1)]
+		ows := slices.DeleteFunc(slices.Clone(list(ch, "permission_overwrites")), func(o any) bool { return fmt.Sprint(o.(obj)["id"]) == p[3] })
+		ch["permission_overwrites"] = append(ows, obj{"id": p[3], "type": body["type"], "allow": body["allow"], "deny": body["deny"]})
+		w.addChannel(ch)
+		return 204, nil
+	case "PUT channels thread-members 4", "DELETE channels permissions 4":
 		return 204, nil
 	case "POST users channels 3":
-		dm := obj{"id": w.newID(), "type": 1}
+		to, _ := snowflake.Parse(fmt.Sprint(body["recipient_id"]))
+		dm := obj{"id": w.newID(), "type": 1, "recipient": to}
 		w.channels[dm["id"].(snowflake.ID)] = dm
 		return 200, dm
 	case "PUT guilds bans 4":

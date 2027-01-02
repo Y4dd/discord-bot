@@ -218,8 +218,12 @@ func (m *Module) close(ctx context.Context, e responder, t *ticket, reason strin
 	if err := e.DeferCreateMessage(false); err != nil {
 		return err
 	}
-	if _, err := m.app.DB.ExecContext(ctx, `UPDATE tickets SET status = 'closed', closed_at = ? WHERE id = ?`, time.Now().Unix(), t.ID); err != nil {
+	res, err := m.app.DB.ExecContext(ctx, `UPDATE tickets SET status = 'closed', closed_at = ? WHERE id = ? AND status = 'open'`, time.Now().Unix(), t.ID)
+	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 { // someone else closed it at the same moment
+		return app.Errorf("This ticket is already closed.")
 	}
 	if cfg.TicketLogChannel != 0 {
 		transcript, count, err := m.transcript(t.ThreadID)

@@ -257,17 +257,15 @@ func (m *Module) announce(ctx context.Context, guildID snowflake.ID, cfg guildcf
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	// Skip people who left. In larger servers the cache only holds members the bot has seen, so ask Discord.
-	var present []snowflake.ID
+	var present []snowflake.ID // without the people who left
 	for _, u := range born {
-		if _, ok := m.app.Client.Caches.Member(guildID, u); !ok {
-			if _, err := m.app.Client.Rest.GetMember(guildID, u, rest.WithCtx(ctx)); app.IsNotFound(err) {
-				continue
-			} else if err != nil {
-				return err
-			}
+		ok, err := app.IsMember(ctx, m.app.Client, guildID, u)
+		if err != nil {
+			return err
 		}
-		present = append(present, u)
+		if ok {
+			present = append(present, u)
+		}
 	}
 	if len(present) == 0 {
 		return nil

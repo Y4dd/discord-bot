@@ -110,6 +110,7 @@ except `/lock` and `/unlock`, which announce themselves on purpose.
 - [ ] 2.21 `/purge amount:3` → the last 3 messages are deleted.
 - [ ] 2.22 `/slowmode interval:10s` → member is limited to one message every 10s. `/slowmode interval:off` → disabled.
 - [ ] 2.23 `/lock reason:test` → member can't send in that channel, you still can. `/unlock` → member can send again.
+- [ ] 2.23a In a read-only channel (@everyone can't send): `/lock`, then `/unlock` → it is still read-only.
   Any permissions the channel already had for @everyone are unchanged.
 
 ---
@@ -268,6 +269,7 @@ Threshold is 2 from step 1.6.
 - [ ] 9.4 `/giveaway reroll giveaway:<it>` (`replace:` swaps a single winner) → a *different* winner (the other account), with a "Reroll!" announcement.
   (Only the current winners are excluded, so a second reroll may pick the first winner again.)
 - [ ] 9.5 Start another and `/giveaway end` it early → ends now. A giveaway with no entries → "No one entered".
+- [ ] 9.5a Someone enters and then leaves the server → they can't win.
 - [ ] 9.6 `duration:10s` → error (at least 1 minute).
 
 ---
@@ -284,7 +286,7 @@ Threshold is 2 from step 1.6.
 - [ ] 11.1 `/remind me when:1m text:stretch` → "I'll remind you in a minute", with an ID. After 1 minute → ping in the channel quoting the text.
 - [ ] 11.2 `/remind me when:<a date-time 2 minutes ahead in your local time> text:local` (no timezone option) → fires at that **local** time
   (uses your personal timezone, or the server's if you haven't set one).
-- [ ] 11.3 `/remind me when:2m text:dm dm:true` → arrives in DMs.
+- [ ] 11.3 `/remind me when:2m text:dm dm:true` → a DM confirms it, and the reminder arrives in DMs. With DMs turned off for the server → refused.
 - [ ] 11.4 Create 2 reminders 10 minutes ahead. `/remind list` → both listed. `/remind cancel id:` → autocomplete shows them. Cancel one → gone from the list.
 - [ ] 11.5 The member can't see or cancel *your* reminders (their `/remind list` is empty).
 - [ ] 11.6 `when:yesterday` → error. `when:2y` → error.

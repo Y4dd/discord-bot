@@ -23,7 +23,10 @@ import (
 
 const jobEnd = "giveaways.end"
 
-type Module struct{ app *app.App }
+type Module struct {
+	app *app.App
+	mu  app.GuildLocks // held while drawing, so the timer and /giveaway end can't both pick winners
+}
 
 func New(a *app.App) *Module { return &Module{app: a} }
 
@@ -248,11 +251,12 @@ func (m *Module) runEnd(ctx context.Context, job scheduler.Job) error {
 	if err := job.Decode(&p); err != nil {
 		return nil
 	}
-	return m.finish(ctx, p.ID)
+	return m.finish(ctx, job.GuildID, p.ID)
 }
 
 // finish picks winners, edits the giveaway message and announces the result.
-func (m *Module) finish(ctx context.Context, id int64) error {
+func (m *Module) finish(ctx context.Context, guildID snowflake.ID, id int64) error {
+	defer m.mu.Lock(guildID)()
 	g, err := m.load(ctx, id)
 	if err != nil || g == nil || g.Status != "running" {
 		return err
@@ -261,7 +265,9 @@ func (m *Module) finish(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	g.WinnerIDs = pick(entries, g.Winners, nil)
+	if g.WinnerIDs, err = m.draw(ctx, g, entries, g.Winners); err != nil {
+		return err
+	}
 	g.Status = "ended"
 	g.EndsAt = time.Now()
 	if err := m.saveResult(ctx, g); err != nil {
@@ -305,6 +311,24 @@ func (m *Module) announce(g *giveaway, entries int, prefix string, winners []sno
 	return err
 }
 
+// draw picks up to n new winners who are still in the server.
+func (m *Module) draw(ctx context.Context, g *giveaway, entries []snowflake.ID, n int) ([]snowflake.ID, error) {
+	var winners []snowflake.ID
+	for _, u := range pick(entries, len(entries), g.WinnerIDs) {
+		if len(winners) == n {
+			break
+		}
+		ok, err := app.IsMember(ctx, m.app.Client, g.GuildID, u)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			winners = append(winners, u)
+		}
+	}
+	return winners, nil
+}
+
 // pick chooses up to n distinct users from pool, excluding any in exclude.
 func pick(pool []snowflake.ID, n int, exclude []snowflake.ID) []snowflake.ID {
 	skip := map[snowflake.ID]bool{}
@@ -332,14 +356,26 @@ func (m *Module) endNow(d discord.SlashCommandInteractionData, e *handler.Comman
 	if g.Status != "running" {
 		return app.Errorf("That giveaway already ended. Use `/giveaway reroll` to pick new winners.")
 	}
-	_, _ = m.app.Scheduler.CancelKey(e.Ctx, fmt.Sprintf("giveaway:%d", g.ID))
-	if err := m.finish(e.Ctx, g.ID); err != nil {
+	if err := e.DeferCreateMessage(true); err != nil {
 		return err
 	}
-	return e.CreateMessage(app.Success("Ended giveaway #%d.", g.ID))
+	if err := m.finish(e.Ctx, g.GuildID, g.ID); err != nil {
+		return err // the timer still ends it
+	}
+	_, _ = m.app.Scheduler.CancelKey(e.Ctx, fmt.Sprintf("giveaway:%d", g.ID))
+	return done(e, "Ended giveaway #%d.", g.ID)
+}
+
+func done(e *handler.CommandEvent, format string, args ...any) error {
+	_, err := e.UpdateInteractionResponse(discord.MessageUpdate{Embeds: app.Ptr(app.Success(format, args...).Embeds)})
+	return err
 }
 
 func (m *Module) reroll(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
+	defer m.mu.Lock(*e.GuildID())()
 	g, err := m.loadInGuild(e.Ctx, *e.GuildID(), int64(d.Int("giveaway")))
 	if err != nil {
 		return err
@@ -360,7 +396,10 @@ func (m *Module) reroll(d discord.SlashCommandInteractionData, e *handler.Comman
 		kept = slices.DeleteFunc(slices.Clone(g.WinnerIDs), func(id snowflake.ID) bool { return id == u.ID })
 		n = 1
 	}
-	fresh := pick(entries, n, g.WinnerIDs)
+	fresh, err := m.draw(e.Ctx, g, entries, n)
+	if err != nil {
+		return err
+	}
 	if len(fresh) == 0 {
 		return app.Errorf("There are no other entrants to pick from.")
 	}
@@ -371,7 +410,7 @@ func (m *Module) reroll(d discord.SlashCommandInteractionData, e *handler.Comman
 	if err := m.announce(g, len(entries), "🔄 Reroll! ", fresh); err != nil {
 		return err
 	}
-	return e.CreateMessage(app.Success("Rerolled giveaway #%d.", g.ID))
+	return done(e, "Rerolled giveaway #%d.", g.ID)
 }
 
 func (m *Module) autocomplete(status string) handler.AutocompleteHandler {
