@@ -335,7 +335,7 @@ Threshold is 2 from step 1.6.
 - [ ] 11.1 `/remind me when:1m text:stretch` → "I'll remind you in a minute", with an ID. After 1 minute → ping in the channel quoting the text.
 - [ ] 11.2 `/remind me when:<a date-time 2 minutes ahead in your local time> text:local` (no timezone option) → fires at that **local** time
   (uses your personal timezone, or the server's if you haven't set one).
-- [ ] 11.2a `/remind me when:tomorrow 9am` and `when:18:00` → the answer shows the right day in your own time.
+- [ ] 11.2a `/remind me when:tomorrow 9am`, `when:friday 9am` and `when:18:00` → the answer shows the right day in your own time.
 - [ ] 11.3 `/remind me when:2m text:dm dm:true` → a DM confirms it, and the reminder arrives in DMs. With DMs turned off for the server → refused.
 - [ ] 11.4 Create 2 reminders 10 minutes ahead. `/remind list` → both listed. `/remind cancel id:` → autocomplete shows them. Cancel one → gone from the list.
 - [ ] 11.5 The member can't see or cancel *your* reminders (their `/remind list` is empty).

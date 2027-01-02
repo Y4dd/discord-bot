@@ -129,10 +129,12 @@ func (m *Module) onLeave(e *events.GuildMemberLeave) {
 		tpl = guildcfg.DefaultGoodbyeMessage
 	}
 	name, count := m.guildInfo(e.GuildID)
-	_, _ = m.app.Client.Rest.CreateMessage(cfg.WelcomeChannel, discord.MessageCreate{
+	if _, err := m.app.Client.Rest.CreateMessage(cfg.WelcomeChannel, discord.MessageCreate{
 		Embeds:          []discord.Embed{{Description: app.Render(tpl, Vars(e.User, name, count)), Color: app.ColorWarn}},
 		AllowedMentions: &discord.AllowedMentions{},
-	})
+	}); err != nil {
+		m.app.Logger.Warn("goodbye message failed", slog.Any("err", err), slog.String("guild", e.GuildID.String()))
+	}
 }
 
 func (m *Module) guildInfo(guildID snowflake.ID) (string, int) {

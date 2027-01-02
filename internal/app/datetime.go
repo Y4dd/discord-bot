@@ -17,11 +17,11 @@ var startLayouts = []string{
 	"2006/01/02 15:04",
 }
 
-// ParseDateTime parses a wall-clock date and time in loc, e.g. "2026-11-20 19:30", "tomorrow 9am" or "19:30", which
-// is the next time it is half past seven.
+// ParseDateTime parses a wall-clock date and time in loc, e.g. "2026-11-20 19:30", "tomorrow 9am", "friday 19:30" or
+// "19:30". The last two mean the next time it is that day and time.
 func ParseDateTime(s string, loc *time.Location, now time.Time) (time.Time, error) {
 	words := strings.Fields(strings.ToLower(s))
-	s = strings.Join(slices.DeleteFunc(words, func(w string) bool { return w == "at" }), " ") // "tomorrow at 9am"
+	s = strings.Join(slices.DeleteFunc(words, func(w string) bool { return w == "at" || w == "on" }), " ") // "on friday at 9am"
 	now = now.In(loc)
 	on := func(days int, clock string) string {
 		return now.AddDate(0, 0, days).Format(time.DateOnly) + " " + clock
@@ -31,14 +31,21 @@ func ParseDateTime(s string, loc *time.Location, now time.Time) (time.Time, erro
 		tries = []string{on(0, clock)}
 	} else if clock, ok := strings.CutPrefix(s, "tomorrow "); ok {
 		tries = []string{on(1, clock)}
+	} else if day, clock, _ := strings.Cut(s, " "); len(day) >= 3 { // "fri", "thurs"
+		for d := time.Sunday; d <= time.Saturday; d++ {
+			if strings.HasPrefix(strings.ToLower(d.String()), day) {
+				days := (int(d-now.Weekday()) + 7) % 7
+				tries = []string{"", on(days, clock), on(days+7, clock)}
+			}
+		}
 	}
 	for i, try := range tries {
 		for _, layout := range startLayouts {
 			t, err := time.ParseInLocation(layout, try, loc)
-			if err == nil && (i != 1 || t.After(now)) { // 1: a time without a day that has passed today
+			if err == nil && (i != 1 || t.After(now)) { // 1: today, but that time has passed
 				return t, nil
 			}
 		}
 	}
-	return time.Time{}, fmt.Errorf("couldn't parse %q: use YYYY-MM-DD HH:MM (24h), e.g. 2026-11-20 19:30, or a time like 19:30 or tomorrow 9am", s)
+	return time.Time{}, fmt.Errorf("couldn't parse %q: use YYYY-MM-DD HH:MM (24h), e.g. 2026-11-20 19:30, or a time like 19:30, tomorrow 9am or friday 19:30", s)
 }

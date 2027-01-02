@@ -106,7 +106,7 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 						seriesOpt("Event to edit"),
 						discord.ApplicationCommandOptionString{Name: "name", Description: "New name", MaxLength: app.Ptr(100)},
 						discord.ApplicationCommandOptionString{Name: "description", Description: "New description", MaxLength: app.Ptr(1000)},
-						discord.ApplicationCommandOptionString{Name: "start", Description: "New start in the event's timezone: 19:30, tomorrow 9am or YYYY-MM-DD HH:MM"},
+						discord.ApplicationCommandOptionString{Name: "start", Description: "New start in the event's timezone: 19:30, friday 9am or YYYY-MM-DD HH:MM"},
 						discord.ApplicationCommandOptionString{Name: "duration", Description: "New duration, e.g. 1h30m"},
 						discord.ApplicationCommandOptionString{Name: "repeat", Description: "New repeat, counted from the next occurrence", Choices: repeatChoices()},
 						discord.ApplicationCommandOptionChannel{Name: "channel", Description: "New voice or stage channel",
@@ -259,7 +259,7 @@ func createForm(nonce string, dr draft) discord.ModalCreate {
 	example := time.Now().In(mustLoc(dr.tz)).Add(48*time.Hour).Format("2006-01-02") + " 19:00"
 	modal := discord.NewModalCreate("/event-create/"+nonce, "Create event").
 		AddLabel("Title", discord.NewShortTextInput("title").WithValue(dr.typed.title).WithMaxLength(100).WithRequired(true)).
-		AddComponents(discord.NewLabel("Start: a date and time, or tomorrow 19:30", discord.NewShortTextInput("start").WithValue(dr.typed.start).WithPlaceholder(example).WithRequired(true)).
+		AddComponents(discord.NewLabel("Start: a date and time, or friday 19:30", discord.NewShortTextInput("start").WithValue(dr.typed.start).WithPlaceholder(example).WithRequired(true)).
 			WithDescription(app.Truncate("In "+dr.tz+" ("+dr.tzSource+")", 100))).
 		AddLabel("Duration (e.g. 1h, 90m, 2h30m)", discord.NewShortTextInput("duration").WithValue(dr.typed.duration).WithRequired(true))
 	if dr.customRule == "" {

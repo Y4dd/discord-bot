@@ -969,6 +969,10 @@ func testEventChanges(w *world) {
 	if s := series(); s.RRule != "FREQ=DAILY" || going() != 2 {
 		w.t.Errorf("after a new repeat: %+v", s)
 	}
+	w.ok(owner, "/event edit", obj{"event": 2, "start": "friday 19:00"})
+	if got := series().NextStart.In(series().Loc()); got.Weekday() != time.Friday || got.Hour() != 19 || time.Until(got) > 8*24*time.Hour {
+		w.t.Errorf("friday 19:00 became %v", got)
+	}
 	w.ok(owner, "/event edit", obj{"event": 2, "repeat": "weekly", "start": at(day)})
 
 	// Someone drags it to the day before in Discord, back, and there again. Its original day must not become an
