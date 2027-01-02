@@ -10,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/disgo/handler"
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/omit"
@@ -118,6 +120,18 @@ func (m *Module) Jobs() map[string]scheduler.HandlerFunc {
 	return map[string]scheduler.HandlerFunc{jobUnban: m.runUnban}
 }
 
+// Listeners: a temporary ban lifted by hand in Discord is over. Its timer must not end a later ban made there.
+func (m *Module) Listeners() []bot.EventListener {
+	return []bot.EventListener{app.AsyncListener(m.app.Logger, func(e *events.GuildUnban) {
+		if _, err := m.app.Scheduler.CancelKey(context.Background(), unbanKey(e.GuildID, e.User.ID)); err != nil {
+			m.app.Logger.Error("cancel unban", slog.Any("err", err), slog.String("guild", e.GuildID.String()))
+		}
+	})}
+}
+
+// Start tries again to end temporary bans that couldn't be lifted, or they would last forever.
+func (m *Module) Start() error { return m.app.Scheduler.RetryFailed(context.Background(), jobUnban) }
+
 // ---- helpers ----
 
 func reason(d discord.SlashCommandInteractionData) string {
@@ -149,16 +163,18 @@ func (m *Module) record(ctx context.Context, c *Case) error {
 	return nil
 }
 
-func (m *Module) postModLog(ctx context.Context, c *Case) {
-	cfg, err := m.app.Settings.Get(ctx, c.GuildID)
+func (m *Module) postModLog(ctx context.Context, c *Case) { m.modLog(ctx, c.GuildID, caseEmbed(c)) }
+
+func (m *Module) modLog(ctx context.Context, guildID snowflake.ID, embed discord.Embed) {
+	cfg, err := m.app.Settings.Get(ctx, guildID)
 	if err != nil || cfg.ModLogChannel == 0 {
 		return
 	}
 	if _, err := m.app.Client.Rest.CreateMessage(cfg.ModLogChannel, discord.MessageCreate{
-		Embeds:          []discord.Embed{caseEmbed(c)},
+		Embeds:          []discord.Embed{embed},
 		AllowedMentions: &discord.AllowedMentions{},
 	}); err != nil {
-		m.app.Logger.Warn("post mod log", slog.Any("err", err), slog.String("guild", c.GuildID.String()))
+		m.app.Logger.Warn("post mod log", slog.Any("err", err), slog.String("guild", guildID.String()))
 	}
 }
 
@@ -426,10 +442,20 @@ func (m *Module) runUnban(ctx context.Context, job scheduler.Job) error {
 	if err := job.Decode(&p); err != nil {
 		return nil // malformed: don't retry
 	}
+	if last, err := m.cases.LastBan(ctx, p.GuildID, p.UserID); err != nil {
+		return err
+	} else if last == ActionBan || last == ActionUnban {
+		return nil // this temporary ban is over: they were banned for good or unbanned since
+	}
 	r := "Temporary ban expired"
 	if err := m.app.Client.Rest.DeleteBan(p.GuildID, p.UserID, rest.WithReason(r), rest.WithCtx(ctx)); err != nil {
 		if isNotFound(err) {
 			return nil // already unbanned manually
+		}
+		if app.IsForbidden(err) && job.Attempts == 0 {
+			m.modLog(ctx, p.GuildID, discord.Embed{Title: "Temporary ban not lifted", Color: app.ColorWarn,
+				Description: fmt.Sprintf("The ban of %s (`%d`) is over, but I don't have permission to lift it. Give me **Ban Members**, or unban them yourself. "+
+					"I'll keep trying for a few hours, and again when I restart.", discord.UserMention(p.UserID), p.UserID)})
 		}
 		return err
 	}

@@ -104,6 +104,7 @@ type world struct {
 	asked    int // calls made before the current interaction
 	playing  bool
 	noEvents bool // the bot may not create events
+	noUnban  bool // the bot may not lift bans
 	logs     []string
 }
 
@@ -409,6 +410,9 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		w.banned[id(3)] = true
 		return 204, nil
 	case "DELETE guilds bans 4":
+		if w.noUnban {
+			return 403, obj{"code": 50013, "message": "Missing Permissions"}
+		}
 		if !w.banned[id(3)] {
 			return missing(10026)
 		}
