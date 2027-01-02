@@ -136,17 +136,39 @@ export async function run(button, fn) {
   }
 }
 
-/** Shows a dialog; resolves to the form's values, or null when dismissed. */
-export function ask({ title, text, fields = [], confirm, danger }) {
+/**
+ * Shows a dialog; resolves to the form's values, or null when dismissed. With save, it resolves to what that returns, and
+ * stays open with the error if it fails, so nothing has to be typed again.
+ */
+export function ask({ title, text, fields = [], confirm, danger, save }) {
   return new Promise((resolve) => {
-    const form = h("form", { method: "dialog" },
-      h("h2", null, title), text && h("p", null, text), fields,
+    const error = h("p", { class: "note bad", role: "alert", hidden: true });
+    let out, saving = false;
+    const submit = async (e) => {
+      if (!save) return;
+      e.preventDefault();
+      if (saving) return;
+      saving = true;
+      error.hidden = true;
+      try {
+        out = await save(Object.fromEntries(new FormData(form)));
+        if (out?.message) toast(out.message);
+        dlg.close("ok");
+      } catch (err) {
+        if (err.status === 401) location.reload();
+        error.textContent = err.message;
+        error.hidden = false;
+      }
+      saving = false;
+    };
+    const form = h("form", { method: "dialog", onsubmit: submit },
+      h("h2", null, title), text && h("p", null, text), fields, error,
       h("div", { class: "actions" },
         h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Cancel"),
         h("button", { type: "submit", value: "ok", class: danger ? "btn primary danger" : "btn primary" }, confirm)));
     const dlg = h("dialog", null, form);
     dlg.addEventListener("close", () => {
-      resolve(dlg.returnValue === "ok" ? Object.fromEntries(new FormData(form)) : null);
+      resolve(save ? out ?? null : dlg.returnValue === "ok" ? Object.fromEntries(new FormData(form)) : null);
       dlg.remove();
     });
     document.body.append(dlg);
