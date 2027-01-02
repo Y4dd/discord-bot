@@ -56,6 +56,7 @@ type Settings struct {
 }
 
 const (
+	DefaultWarnTimeoutMinutes = 60
 	DefaultStarboardEmoji     = "⭐"
 	DefaultStarboardThreshold = 3
 	DefaultWelcomeMessage     = "Welcome to **{server}**, {user}! You are member #{count}."

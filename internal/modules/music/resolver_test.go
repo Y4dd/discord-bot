@@ -61,7 +61,7 @@ func TestResolveVideoInPlaylist(t *testing.T) {
 	script := `#!/bin/sh
 case " $* " in
 *" --no-playlist "*) echo '{"title":"A","webpage_url":"https://youtu.be/a"}' ;;
-*) echo '{"_type":"playlist","entries":[{"title":"A","url":"https://youtu.be/a"},{"title":"B","url":"https://youtu.be/b"}]}' ;;
+*) echo '{"_type":"playlist","entries":[{"title":"A","url":"https://youtu.be/a"},{"title":"[Private video]","url":"https://youtu.be/x"},{"title":"[Deleted video]","url":"https://youtu.be/y"},{"title":"B","url":"https://youtu.be/b"}]}' ;;
 esac
 `
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
