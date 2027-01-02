@@ -761,6 +761,11 @@ func testAutomod(w *world) {
 		gone("a flood", msg)
 	}
 	warned(flooder, 1)
+	var days int
+	_ = w.app.DB.QueryRow(`SELECT (expires_at - created_at + 60) / 86400 FROM mod_cases WHERE target_id = ? AND action = 'warn'`, flooder.id).Scan(&days)
+	if days != 30 {
+		w.t.Errorf("an automatic warning counts for %d days, want 30", days)
+	}
 	w.called(fmt.Sprintf("PATCH guilds/%d/members/%d", guildID, flooder.id))
 	w.posted(modLog, "Automatic: reached 1 warnings")
 

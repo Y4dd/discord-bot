@@ -34,8 +34,9 @@ type Case struct {
 	ModeratorID snowflake.ID
 	Reason      string
 	Duration    time.Duration
-	Active      bool
+	Active      bool // false for a warning that was revoked or has expired
 	CreatedAt   time.Time
+	ExpiresAt   time.Time // only used by Create. Zero: never
 }
 
 // OnChannel reports whether TargetID is a channel rather than a user.
@@ -64,11 +65,15 @@ func (s *CaseStore) Create(ctx context.Context, c *Case) error {
 	if c.Duration > 0 {
 		dur = sql.NullInt64{Int64: int64(c.Duration.Seconds()), Valid: true}
 	}
+	var expires sql.NullInt64
+	if !c.ExpiresAt.IsZero() {
+		expires = sql.NullInt64{Int64: c.ExpiresAt.Unix(), Valid: true}
+	}
 	c.Active = true
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO mod_cases (guild_id, case_no, action, target_id, moderator_id, reason, duration_s, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		int64(c.GuildID), c.CaseNo, string(c.Action), int64(c.TargetID), int64(c.ModeratorID), c.Reason, dur, c.CreatedAt.Unix())
+		`INSERT INTO mod_cases (guild_id, case_no, action, target_id, moderator_id, reason, duration_s, created_at, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		int64(c.GuildID), c.CaseNo, string(c.Action), int64(c.TargetID), int64(c.ModeratorID), c.Reason, dur, c.CreatedAt.Unix(), expires)
 	if err != nil {
 		return err
 	}
@@ -138,7 +143,7 @@ func (s *CaseStore) LastBan(ctx context.Context, guildID, targetID snowflake.ID)
 func (s *CaseStore) ActiveWarnings(ctx context.Context, guildID, targetID snowflake.ID) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM mod_cases WHERE guild_id = ? AND target_id = ? AND action = 'warn' AND active = 1`,
+		`SELECT COUNT(*) FROM mod_cases WHERE guild_id = ? AND target_id = ? AND action = 'warn' AND `+isActive,
 		int64(guildID), int64(targetID)).Scan(&n)
 	return n, err
 }
@@ -153,7 +158,7 @@ func (s *CaseStore) RevokeWarning(ctx context.Context, guildID snowflake.ID, cas
 		return nil, errors.New("not a warning")
 	}
 	if !c.Active {
-		return nil, errors.New("already revoked")
+		return nil, errors.New("already revoked or expired")
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE mod_cases SET active = 0 WHERE id = ?`, c.ID); err != nil {
 		return nil, err
@@ -165,7 +170,7 @@ func (s *CaseStore) RevokeWarning(ctx context.Context, guildID snowflake.ID, cas
 // ClearWarnings revokes all active warnings for a user and returns how many were cleared.
 func (s *CaseStore) ClearWarnings(ctx context.Context, guildID, targetID snowflake.ID) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE mod_cases SET active = 0 WHERE guild_id = ? AND target_id = ? AND action = 'warn' AND active = 1`,
+		`UPDATE mod_cases SET active = 0 WHERE guild_id = ? AND target_id = ? AND action = 'warn' AND `+isActive,
 		int64(guildID), int64(targetID))
 	if err != nil {
 		return 0, err
@@ -184,7 +189,9 @@ func (s *CaseStore) UpdateReason(ctx context.Context, guildID snowflake.ID, case
 	return nil
 }
 
-const caseSelect = `SELECT id, guild_id, case_no, action, target_id, moderator_id, reason, COALESCE(duration_s, 0), active, created_at FROM mod_cases`
+const isActive = `(active AND COALESCE(expires_at > unixepoch(), 1))`
+
+const caseSelect = `SELECT id, guild_id, case_no, action, target_id, moderator_id, reason, COALESCE(duration_s, 0), ` + isActive + `, created_at FROM mod_cases`
 
 func scanCases(rows *sql.Rows) ([]Case, error) {
 	defer rows.Close()

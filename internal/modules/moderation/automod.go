@@ -27,7 +27,9 @@ const (
 	repeatWindow = 30 * time.Second
 	massMentions = 10          // people and roles in one message
 	warnEvery    = time.Minute // one burst is one warning
-	maxLookups   = 3           // different invites looked up per message; nobody needs more for their own server
+	// warningLasts keeps a few slips over the years from adding up to a ban that no moderator decided on.
+	warningLasts = 30 * 24 * time.Hour
+	maxLookups   = 3 // different invites looked up per message; nobody needs more for their own server
 )
 
 // shortcut: finds plain links only, not ones disguised with spaces or a link shortener. Extend it if people do that.
@@ -176,7 +178,8 @@ func (m *Module) automod(e *events.GenericGuildMessage, edited bool) {
 		return
 	}
 
-	c := &Case{GuildID: e.GuildID, Action: ActionWarn, TargetID: msg.Author.ID, ModeratorID: m.app.Client.ID(), Reason: "Automatic: " + why + where}
+	c := &Case{GuildID: e.GuildID, Action: ActionWarn, TargetID: msg.Author.ID, ModeratorID: m.app.Client.ID(), Reason: "Automatic: " + why + where,
+		ExpiresAt: time.Now().Add(warningLasts)}
 	count, err := m.giveWarning(ctx, c)
 	if err != nil {
 		m.app.Logger.Error("automod warning", slog.Any("err", err), slog.String("guild", e.GuildID.String()))
