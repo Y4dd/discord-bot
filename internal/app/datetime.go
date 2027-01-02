@@ -34,7 +34,7 @@ func ParseDateTime(s string, loc *time.Location, now time.Time) (time.Time, erro
 	} else if day, clock, _ := strings.Cut(s, " "); len(day) >= 3 { // "fri", "thurs"
 		for d := time.Sunday; d <= time.Saturday; d++ {
 			if strings.HasPrefix(strings.ToLower(d.String()), day) {
-				days := (int(d-now.Weekday()) + 7) % 7
+				days := int(d - now.Weekday()) // below 0 has passed, so the week after is used
 				tries = []string{"", on(days, clock), on(days+7, clock)}
 			}
 		}
