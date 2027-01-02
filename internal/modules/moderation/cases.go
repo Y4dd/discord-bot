@@ -38,6 +38,11 @@ type Case struct {
 	CreatedAt   time.Time
 }
 
+// OnChannel reports whether TargetID is a channel rather than a user.
+func (c *Case) OnChannel() bool {
+	return c.Action == ActionLock || c.Action == ActionUnlock || c.Action == ActionPurge
+}
+
 type CaseStore struct{ db *sql.DB }
 
 func NewCaseStore(db *sql.DB) *CaseStore { return &CaseStore{db: db} }

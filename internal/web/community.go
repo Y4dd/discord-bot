@@ -90,6 +90,7 @@ func (s *Server) ranking(ctx context.Context, guildID snowflake.ID, limit, offse
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
+	rows.Close() // the bot has few database connections, and looking up names can take seconds
 	people := s.people(ctx, guildID, ids...)
 	for i, id := range ids {
 		out[i].User = people[id]

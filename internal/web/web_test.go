@@ -13,6 +13,7 @@ import (
 
 	"github.com/disgoorg/snowflake/v2"
 
+	"github.com/Y4dd/jester/internal/modules/moderation"
 	"github.com/Y4dd/jester/internal/web/demo"
 )
 
@@ -285,6 +286,14 @@ func TestCases(t *testing.T) {
 	first := c.want(200, "GET", guild+"/cases?user=300000000000000005", "")["cases"].([]any)[0].(map[string]any)
 	if first["reason"] != "New reason" || first["target"].(map[string]any)["name"] != "Ash" {
 		t.Errorf("case = %v", first)
+	}
+	if err := moderation.NewCaseStore(c.env.App.DB).Create(t.Context(), &moderation.Case{GuildID: demo.Guild, Action: moderation.ActionLock,
+		TargetID: 400000000000000001, ModeratorID: demo.Owner}); err != nil {
+		t.Fatal(err)
+	}
+	locked := c.want(200, "GET", guild+"/cases?action=lock", "")["cases"].([]any)[0].(map[string]any)
+	if name := locked["target"].(map[string]any)["name"].(string); !strings.HasPrefix(name, "#") || name == "#unknown-channel" {
+		t.Errorf("a locked channel is shown as %q", name)
 	}
 	c.want(200, "GET", guild+"/leaderboard", "")
 	c.want(200, "GET", guild+"/events", "")

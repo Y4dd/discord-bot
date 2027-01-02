@@ -31,12 +31,19 @@ func (s *Server) caseList(ctx context.Context, guildID snowflake.ID, f moderatio
 	}
 	var ids []snowflake.ID
 	for _, c := range list {
-		ids = append(ids, c.TargetID, c.ModeratorID)
+		ids = append(ids, c.ModeratorID)
+		if !c.OnChannel() {
+			ids = append(ids, c.TargetID)
+		}
 	}
 	people := s.people(ctx, guildID, ids...)
 	out := make([]caseJSON, len(list))
 	for i, c := range list {
-		out[i] = caseJSON{c.CaseNo, c.Action, people[c.TargetID], people[c.ModeratorID], c.Reason,
+		target := people[c.TargetID]
+		if c.OnChannel() {
+			target = person{ID: c.TargetID, Name: "#" + s.channelName(c.TargetID)}
+		}
+		out[i] = caseJSON{c.CaseNo, c.Action, target, people[c.ModeratorID], c.Reason,
 			int64(c.Duration.Seconds()), c.Active, c.CreatedAt}
 	}
 	return out, total, nil

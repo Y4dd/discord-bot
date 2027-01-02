@@ -356,6 +356,12 @@ func (m *Module) autocomplete(e *handler.AutocompleteEvent) error {
 
 // ---- interactions ----
 
+// answer replies to a deferred interaction. Changing many roles takes longer than the 3 seconds Discord waits.
+func answer(e *handler.ComponentEvent, format string, args ...any) error {
+	_, err := e.UpdateInteractionResponse(discord.MessageUpdate{Content: app.Ptr(fmt.Sprintf(format, args...)), AllowedMentions: &discord.AllowedMentions{}})
+	return err
+}
+
 func (m *Module) toggle(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
 	panelID, _ := strconv.ParseInt(e.Vars["panel"], 10, 64)
 	roleID, err := snowflake.Parse(e.Vars["role"])
@@ -372,13 +378,16 @@ func (m *Module) toggle(_ discord.ButtonInteractionData, e *handler.ComponentEve
 	if err := app.CheckAssignable(e.Client(), *e.GuildID(), roleID); err != nil {
 		return err
 	}
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
 	guildID, userID := *e.GuildID(), e.User().ID
 	reason := rest.WithReason(fmt.Sprintf("Role panel #%d", p.ID))
 	if slices.Contains(e.Member().RoleIDs, roleID) {
 		if err := e.Client().Rest.RemoveMemberRole(guildID, userID, roleID, reason); err != nil {
 			return roleError(err)
 		}
-		return e.CreateMessage(app.Ephemeral("Removed %s.", discord.RoleMention(roleID)))
+		return answer(e, "Removed %s.", discord.RoleMention(roleID))
 	}
 	if p.Exclusive {
 		for _, o := range p.Options {
@@ -390,7 +399,7 @@ func (m *Module) toggle(_ discord.ButtonInteractionData, e *handler.ComponentEve
 	if err := e.Client().Rest.AddMemberRole(guildID, userID, roleID, reason); err != nil {
 		return roleError(err)
 	}
-	return e.CreateMessage(app.Ephemeral("Gave you %s.", discord.RoleMention(roleID)))
+	return answer(e, "Gave you %s.", discord.RoleMention(roleID))
 }
 
 // choose shows a member the panel's roles privately, with the ones they have selected.
@@ -441,6 +450,9 @@ func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.Com
 		}
 		return m.offer(e, p)
 	}
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
 	chosen := map[snowflake.ID]bool{}
 	for _, v := range sel.Values {
 		if id, err := snowflake.Parse(v); err == nil {
@@ -479,7 +491,7 @@ func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.Com
 		}
 		msg = strings.Join(parts, ". ") + "."
 	}
-	return e.CreateMessage(app.Ephemeral("%s", msg))
+	return answer(e, "%s", msg)
 }
 
 // roleError turns a missing-permission failure into a message members can act on.

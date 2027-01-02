@@ -174,7 +174,7 @@ func caseEmbed(c *Case) discord.Embed {
 		title += " (revoked)"
 	}
 	target := discord.UserMention(c.TargetID) + fmt.Sprintf(" (`%d`)", c.TargetID)
-	if c.Action == ActionLock || c.Action == ActionUnlock || c.Action == ActionPurge {
+	if c.OnChannel() {
 		target = discord.ChannelMention(c.TargetID)
 	}
 	fields := []discord.EmbedField{
@@ -201,14 +201,15 @@ func (m *Module) notify(userID snowflake.ID, guildID snowflake.ID, text string) 
 	_, _ = m.app.Client.Rest.CreateMessage(ch.ID(), discord.MessageCreate{Content: fmt.Sprintf("You have been %s in %s.", text, guildName)})
 }
 
-// respondCase confirms an action to the moderator only; the public record is the mod log.
+// respondCase confirms an action to the moderator only; the public record is the mod log. The answer must have been
+// deferred: the DM, the action and the mod log take several requests, and Discord only waits 3 seconds.
 func (m *Module) respondCase(e *handler.CommandEvent, c *Case, summary string) error {
-	return e.CreateMessage(discord.MessageCreate{
-		Content:         summary,
-		Embeds:          []discord.Embed{caseEmbed(c)},
+	_, err := e.UpdateInteractionResponse(discord.MessageUpdate{
+		Content:         &summary,
+		Embeds:          &[]discord.Embed{caseEmbed(c)},
 		AllowedMentions: &discord.AllowedMentions{},
-		Flags:           discord.MessageFlagEphemeral,
 	})
+	return err
 }
 
 // ---- warnings ----
@@ -223,6 +224,9 @@ func (m *Module) warn(d discord.SlashCommandInteractionData, e *handler.CommandE
 		return app.Errorf("Bots can't be warned.")
 	}
 	if err := checkHierarchy(e.Client(), guildID, e.Member().Member, &target.Member); err != nil {
+		return err
+	}
+	if err := e.DeferCreateMessage(true); err != nil {
 		return err
 	}
 	c := &Case{GuildID: guildID, Action: ActionWarn, TargetID: target.User.ID, ModeratorID: e.User().ID, Reason: reason(d)}
@@ -348,6 +352,9 @@ func (m *Module) kick(d discord.SlashCommandInteractionData, e *handler.CommandE
 		return err
 	}
 	r := reason(d)
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
 	m.notify(target.User.ID, guildID, "kicked: "+r)
 	if err := e.Client().Rest.RemoveMember(guildID, target.User.ID, rest.WithReason(r)); err != nil {
 		return fmt.Errorf("kick: %w", err)
@@ -381,6 +388,9 @@ func (m *Module) ban(d discord.SlashCommandInteractionData, e *handler.CommandEv
 	action, verb := ActionBan, "banned"
 	if dur > 0 {
 		action, verb = ActionTempBan, "banned for "+app.FormatDuration(dur)
+	}
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
 	}
 	if member != nil {
 		m.notify(user.ID, guildID, verb+": "+r)
@@ -433,6 +443,9 @@ func (m *Module) unban(d discord.SlashCommandInteractionData, e *handler.Command
 		return app.Errorf("That isn't a valid user ID.")
 	}
 	r := reason(d)
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
 	if err := e.Client().Rest.DeleteBan(guildID, userID, rest.WithReason(r)); err != nil {
 		if isNotFound(err) {
 			return app.Errorf("That user isn't banned.")
@@ -469,6 +482,9 @@ func (m *Module) timeout(d discord.SlashCommandInteractionData, e *handler.Comma
 		return app.Errorf("Timeouts can be at most 28 days.")
 	}
 	r := reason(d)
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
 	until := time.Now().Add(dur)
 	if _, err := e.Client().Rest.UpdateMember(guildID, target.User.ID,
 		discord.MemberUpdate{CommunicationDisabledUntil: omit.New(&until)}, rest.WithReason(r)); err != nil {
@@ -492,6 +508,9 @@ func (m *Module) untimeout(d discord.SlashCommandInteractionData, e *handler.Com
 		return app.Errorf("%s isn't timed out.", target.User.Mention())
 	}
 	r := reason(d)
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
 	if _, err := e.Client().Rest.UpdateMember(guildID, target.User.ID,
 		discord.MemberUpdate{CommunicationDisabledUntil: omit.NewNilPtr[time.Time]()}, rest.WithReason(r)); err != nil {
 		return fmt.Errorf("untimeout: %w", err)
@@ -560,7 +579,7 @@ func (m *Module) purge(d discord.SlashCommandInteractionData, e *handler.Command
 	if len(ids) > 0 {
 		r := fmt.Sprintf("Purged %d message(s)", len(ids))
 		if byUser {
-			r += " from " + filterUser.Mention()
+			r += " from " + filterUser.Username // the dashboard shows reasons as plain text
 		}
 		_ = m.record(e.Ctx, &Case{GuildID: *e.GuildID(), Action: ActionPurge, TargetID: channelID, ModeratorID: e.User().ID, Reason: r})
 	}
