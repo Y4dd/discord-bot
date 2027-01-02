@@ -92,25 +92,24 @@ func newPlayer(m *Module, guildID, channelID, textChannel snowflake.ID, conn voi
 // ProvideOpusFrame is called by the audio sender every 20ms. It must never block for long.
 func (p *Player) ProvideOpusFrame() ([]byte, error) {
 	p.mu.Lock()
-	s, paused := p.stream, p.paused
-	p.mu.Unlock()
-	if s == nil || paused {
+	s := p.stream
+	if s == nil || p.paused {
+		p.mu.Unlock()
 		return nil, nil
 	}
 	select {
 	case frame, ok := <-s.frames:
-		if !ok {
-			p.onStreamEnd(s)
-			return nil, nil
-		}
-		p.mu.Lock()
-		if p.stream == s {
+		if ok { // counted before unlocking, or a volume change could play it again
 			p.frames++
 			p.loadNextLocked()
 		}
 		p.mu.Unlock()
+		if !ok {
+			p.onStreamEnd(s)
+		}
 		return frame, nil
 	default:
+		p.mu.Unlock()
 		return nil, nil // still buffering
 	}
 }

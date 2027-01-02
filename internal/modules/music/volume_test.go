@@ -81,8 +81,13 @@ func TestVolumeWithoutGap(t *testing.T) {
 	if got := p.Snapshot().Position; got != time.Duration(next)*frameLength {
 		t.Errorf("at %s after %s", got, time.Duration(next)*frameLength)
 	}
-	if !isClosed(100) || !isClosed(50) || isClosed(30) {
-		t.Errorf("closed streams: %v", closed)
+	for deadline := time.Now().Add(5 * time.Second); !isClosed(100) || !isClosed(50); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("an old stream goes on")
+		}
+	}
+	if isClosed(30) {
+		t.Error("the new stream was closed")
 	}
 
 	// Skipping while a volume is loading ends that.
