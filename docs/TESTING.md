@@ -125,6 +125,7 @@ except `/lock` and `/unlock`, which announce themselves on purpose.
 ## 3. Onboarding
 
 - [ ] 3.1 `/welcome-test` → a welcome embed appears in `#welcome` with your name, the server name and the member count.
+- [ ] 3.1b With an auto role set, stop the bot, join with a second account, start the bot → the account gets the role, without a welcome message.
 - [ ] 3.1a With an auto role set, turn on Discord's rules screening (Server Settings → Access) and join with a second account → it gets the role only
   after accepting the rules.
 - [ ] 3.2 `/config welcome channel:#welcome message:Hey {user}, welcome to {server}! goodbye:Bye {username}` → `/welcome-test` uses the new text.

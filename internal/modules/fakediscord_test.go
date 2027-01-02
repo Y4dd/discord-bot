@@ -114,6 +114,7 @@ type world struct {
 	noRoles   bool          // roles can't be given because Discord has problems
 	noHistory bool          // old messages can't be read because Discord has problems
 	holdEdits chan struct{} // while set, edits of messages wait for it to close, as when there are too many
+	roster    []obj         // the server's member list
 	logs      []string
 }
 
@@ -453,6 +454,11 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		}
 		delete(w.banned, id(3))
 		return 204, nil
+	case "GET guilds members 3":
+		after, _ := snowflake.Parse(r.URL.Query().Get("after"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		page := w.roster[min(int(after), len(w.roster)):] // their IDs count up from 1
+		return 200, page[:min(limit, len(page))]
 	case "GET guilds members 4", "PATCH guilds members 4", "DELETE guilds members 4":
 		who := w.people[id(3)]
 		if who == nil {
@@ -467,6 +473,9 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 			return 503, nil
 		}
 		who := w.people[id(3)]
+		if who == nil { // from the roster
+			return 204, nil
+		}
 		who.roles = slices.DeleteFunc(who.roles, func(x snowflake.ID) bool { return x == id(5) })
 		if r.Method == "PUT" {
 			who.roles = append(who.roles, id(5))

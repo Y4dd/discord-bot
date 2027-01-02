@@ -24,7 +24,8 @@ func AsyncListener[E bot.Event](logger *slog.Logger, f func(E)) bot.EventListene
 
 // OnAdmitted calls f for new members once they may take part: when they join or, in servers that have people
 // accept rules first, when they have. Roles given before that could open channels to people who never accepted.
-// shortcut: missed if the bot restarts in between, look for members without their roles at start if that happens.
+// Who joined while the bot was offline follows when it is back (onboarding's admitMissed).
+// shortcut: who joined before the bot went offline and accepted meanwhile is missed, store who is waiting if that happens.
 func OnAdmitted(logger *slog.Logger, f func(*events.GenericGuildMember)) []bot.EventListener {
 	return []bot.EventListener{
 		AsyncListener(logger, func(e *events.GuildMemberJoin) {
