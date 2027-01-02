@@ -1289,6 +1289,40 @@ func testTickets(w *world) {
 	msg, _ = w.control("/ticket-close/3")
 	w.okIn(owner, msg["channel_id"].(snowflake.ID), "/ticket close", obj{"reason": "done"})
 	w.refused(w.run(owner, support, "/ticket reopen", obj{"ticket": 2}), "was deleted")
+
+	// Discord fails halfway: opening leaves nothing behind, and a ticket that couldn't be closed stays open.
+	w.mu.Lock()
+	before := len(w.channels)
+	w.down = true
+	w.mu.Unlock()
+	if err := w.click(member, "Open a ticket"); err == nil {
+		w.t.Error("opened a ticket without telling the support team")
+	}
+	var open int // would lock the member out if Discord didn't delete the thread either
+	if err := w.app.DB.QueryRow(`SELECT COUNT(*) FROM tickets WHERE status = 'open'`).Scan(&open); err != nil || open != 0 {
+		w.t.Errorf("%d tickets open after one failed to open, %v", open, err)
+	}
+	w.mu.Lock()
+	w.down, w.noArchive = false, true
+	if len(w.channels) != before {
+		w.t.Error("a ticket that failed to open left its thread behind")
+	}
+	w.mu.Unlock()
+	w.says(w.clickOK(member, "Open a ticket"), "Your ticket is open")
+	msg, _ = w.control("Close ticket")
+	thread = msg["channel_id"].(snowflake.ID)
+	w.refused(w.click(member, "Close ticket"), "still open")
+	w.mu.Lock()
+	w.noArchive, w.noHistory = false, true
+	w.mu.Unlock()
+	w.clickOK(member, "Close ticket")
+	w.posted(modLog, "no transcript")
+	w.mu.Lock()
+	w.noHistory, w.logs = false, nil // the warnings are expected
+	if w.channels[thread]["locked"] != true {
+		w.t.Error("the second try didn't close the thread")
+	}
+	w.mu.Unlock()
 }
 
 func testBirthdays(w *world) {

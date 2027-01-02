@@ -110,6 +110,8 @@ type world struct {
 	botLacks  discord.Permissions
 	down      bool          // messages can't be posted because Discord has problems
 	noUnban   bool          // the bot may not lift bans
+	noArchive bool          // threads can't be archived because Discord has problems
+	noHistory bool          // old messages can't be read because Discord has problems
 	holdEdits chan struct{} // while set, edits of messages wait for it to close, as when there are too many
 	logs      []string
 }
@@ -371,6 +373,9 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		}
 		return 200, w.store(id(1), body, selfID)
 	case "GET channels messages 3":
+		if w.noHistory {
+			return 503, nil
+		}
 		before, _ := snowflake.Parse(r.URL.Query().Get("before"))
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		out := []obj{}
@@ -410,7 +415,17 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		if ch == nil {
 			return missing(10003)
 		}
+		if w.noArchive && body["archived"] == true {
+			return 503, nil
+		}
 		maps.Copy(ch, body)
+		return 200, ch
+	case "DELETE channels 2":
+		ch := w.channels[id(1)]
+		if ch == nil {
+			return missing(10003)
+		}
+		delete(w.channels, id(1))
 		return 200, ch
 	case "PUT channels permissions 4":
 		ch := w.channels[id(1)]
