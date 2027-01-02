@@ -902,6 +902,21 @@ func testEvents(w *world) {
 		}
 	}
 	w.refused(w.run(owner, general, "/event create", obj{"location": "x", "custom_repeat": "FREQ=HOURLY"}), "")
+	// The same when Discord turns the event down.
+	refuse := func(call string) {
+		w.mu.Lock()
+		w.forbid = call
+		w.mu.Unlock()
+	}
+	refuse("POST guilds/1000/scheduled-events")
+	if err := form(obj{"location": "x"}, obj{"title": "Long story", "start": tomorrow, "duration": "3h", "repeat": "none", "description": "Once upon a time"}); err != nil {
+		w.t.Error(err)
+	}
+	refuse("")
+	w.posted(general, "Manage Events")
+	if err := w.click(owner, "Fix it"); err != nil || !strings.Contains(string(encode(w.modal)), "Once upon a time") {
+		w.t.Errorf("the form opened again without what was typed: %v, %v", err, w.modal)
+	}
 
 	w.clickOK(member, "/going")
 	w.clickOK(member, "/maybe")

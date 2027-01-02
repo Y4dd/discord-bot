@@ -312,13 +312,7 @@ func (m *Module) createSubmit(e *handler.ModalEvent) error {
 	}
 	s, err := dr.series()
 	if err != nil {
-		m.keepDraft(nonce, dr)
-		// Discord doesn't let a form answer with a form, so a button opens it again.
-		return e.CreateMessage(discord.MessageCreate{
-			Embeds:     []discord.Embed{{Title: "Couldn't create the event", Description: app.Explain(err).Message, Color: app.ColorError}},
-			Components: []discord.LayoutComponent{discord.NewActionRow(discord.NewPrimaryButton("Fix it", "/event-fix/"+nonce))},
-			Flags:      discord.MessageFlagEphemeral,
-		})
+		return e.CreateMessage(m.createFailed(nonce, dr, err))
 	}
 	s.GuildID, s.CreatorID = *e.GuildID(), e.User().ID
 
@@ -327,6 +321,11 @@ func (m *Module) createSubmit(e *handler.ModalEvent) error {
 	}
 	ev, err := m.createDiscordEvent(s)
 	if err != nil {
+		if app.Explain(err).Internal {
+			return err
+		}
+		_ = e.DeleteInteractionResponse() // the public "thinking…"
+		_, err = e.CreateFollowupMessage(m.createFailed(nonce, dr, err))
 		return err
 	}
 	s.DiscordEventID = ev.ID
@@ -343,6 +342,18 @@ func (m *Module) createSubmit(e *handler.ModalEvent) error {
 		Components: &[]discord.LayoutComponent{rsvpRow(s)},
 	})
 	return err
+}
+
+// createFailed explains what went wrong and keeps what was typed. Discord doesn't let a form answer with a form, so a
+// button opens it again.
+func (m *Module) createFailed(nonce string, dr draft, err error) discord.MessageCreate {
+	m.keepDraft(nonce, dr)
+	ex := app.Explain(err)
+	return discord.MessageCreate{
+		Embeds:     []discord.Embed{{Title: "Couldn't create the event", Description: strings.TrimSpace(ex.Message + " " + ex.Hint), Color: app.ColorError}},
+		Components: []discord.LayoutComponent{discord.NewActionRow(discord.NewPrimaryButton("Fix it", "/event-fix/"+nonce))},
+		Flags:      discord.MessageFlagEphemeral,
+	}
 }
 
 // createFix opens the form again with what was typed.
