@@ -123,15 +123,26 @@ func (p *Player) onStreamEnd(s *audioStream) {
 	}
 	p.stream = nil
 	prev := p.current
+	played, pos := time.Duration(p.frames)*frameLength, p.positionLocked()
 	p.mu.Unlock()
 	outcome := finished
-	if s.err != nil && prev != nil {
+	switch {
+	case s.err == nil || prev == nil:
+	case played > 0 && prev.Duration > 0 && pos >= prev.Duration-5*time.Second: // nothing left worth resuming
+	case played >= minResume && !prev.Live:
+		p.m.app.Logger.Warn("stream broke off, resuming", slog.Any("err", s.err), slog.String("track", prev.Title), slog.Duration("at", pos))
+		go p.play(prev, pos)
+		return
+	default:
 		outcome = failed
 		p.m.app.Logger.Warn("stream ended with error", slog.Any("err", s.err), slog.String("track", prev.Title))
 		p.say("⚠️ Playback of **%s** failed: %v", prev.Title, s.err)
 	}
 	go p.advance(prev, outcome)
 }
+
+// minResume is how much must have played before a broken stream is resumed, so one that keeps breaking isn't retried forever.
+const minResume = 10 * time.Second
 
 // outcome is why a track stopped playing.
 type outcome int
