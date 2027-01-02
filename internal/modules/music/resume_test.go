@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,15 +19,43 @@ import (
 )
 
 // oneFrame is a song of one frame, as ffmpeg gives it.
-func oneFrame() string {
+func oneFrame() string { return song(1) }
+
+func song(frames int) string {
 	var audio bytes.Buffer
-	for _, pkt := range []string{"OpusHead", "OpusTags", "frame"} {
+	for _, pkt := range append([]string{"OpusHead", "OpusTags"}, slices.Repeat([]string{"frame"}, frames)...) {
 		audio.WriteString("OggS\x00\x00")
 		audio.Write(make([]byte, 20))
 		audio.Write([]byte{1, byte(len(pkt))})
 		audio.WriteString(pkt)
 	}
 	return audio.String()
+}
+
+// A download that stalls is not heard right away.
+func TestStalledDownload(t *testing.T) {
+	dir := t.TempDir()
+	const ready = 25 * time.Second
+	for name, content := range map[string]string{
+		"audio":  song(int(ready / frameLength)),
+		"yt-dlp": "#!/bin/sh\ncat '" + dir + "/audio'\nexec sleep 60\n",
+		"ffmpeg": "#!/bin/sh\nexec cat\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := New(&app.App{Config: config.Config{YtDlpPath: filepath.Join(dir, "yt-dlp"), FFmpegPath: filepath.Join(dir, "ffmpeg")}})
+	s, err := m.startStream(t.Context(), "x", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for deadline := time.Now().Add(5 * time.Second); len(s.frames) < int(ready/frameLength); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %s is ready to play", time.Duration(len(s.frames))*frameLength)
+		}
+	}
 }
 
 // What yt-dlp found out about a song is used the next time, unless it doesn't work any more.

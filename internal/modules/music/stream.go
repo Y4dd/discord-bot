@@ -30,6 +30,9 @@ func opusOutputArgs(volumePercent int) []string {
 	)
 }
 
+// buffered is how much audio is kept ready, so that playing goes on while the internet connection drops out. It takes about 0.5 MB.
+const buffered = 30 * time.Second
+
 // audioStream is a running `yt-dlp -o - | ffmpeg` pipeline producing Opus frames.
 //
 // yt-dlp does the downloading itself: YouTube rejects direct media-URL fetches that don't carry
@@ -58,7 +61,7 @@ func (m *Module) startStream(parent context.Context, source string, seek time.Du
 		cancel()
 		return nil, err
 	}
-	s := &audioStream{cancel: cancel, frames: make(chan []byte, 100)} // ~2s buffer
+	s := &audioStream{cancel: cancel, frames: make(chan []byte, buffered/frameLength)}
 	go func() {
 		defer close(s.frames)
 		for {
