@@ -1282,6 +1282,26 @@ func testGiveawayOutage(w *world) {
 	if err := w.app.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE type = 'giveaways.tell'`).Scan(&waiting); err != nil || waiting != 0 {
 		w.t.Errorf("%d old results are still going to be announced, %v", waiting, err)
 	}
+
+	// Where the bot can't post anymore, whoever ends the giveaway hears who won.
+	w.ok(owner, "/giveaway start", obj{"prize": "Sofa", "duration": "1h"})
+	w.clickOK(member, "Enter")
+	var sofa int
+	if err := w.app.DB.QueryRow(`SELECT MAX(id) FROM giveaways`).Scan(&sofa); err != nil {
+		w.t.Fatal(err)
+	}
+	noPost := func(on bool) {
+		w.mu.Lock()
+		w.noPost, w.logs = on, nil // the warnings are expected
+		w.mu.Unlock()
+	}
+	noPost(true)
+	w.refused(w.run(owner, general, "/giveaway end", obj{"giveaway": sofa}), "can't post the result in <#"+general.String()+">. Won by "+discord.UserMention(member.id))
+	if _, err := w.app.DB.Exec(`INSERT INTO giveaway_entries (giveaway_id, user_id) VALUES (?, ?)`, sofa, int64(other.id)); err != nil {
+		w.t.Fatal(err)
+	}
+	w.refused(w.run(owner, general, "/giveaway reroll", obj{"giveaway": sofa}), "Won by "+discord.UserMention(other.id))
+	noPost(false)
 }
 
 func testReminders(w *world) {

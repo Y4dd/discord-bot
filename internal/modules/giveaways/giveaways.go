@@ -260,7 +260,7 @@ func (m *Module) runEnd(ctx context.Context, job scheduler.Job) error {
 	return m.finish(ctx, job.GuildID, p.ID)
 }
 
-// finish picks winners, edits the giveaway message and announces the result.
+// finish picks winners, edits the giveaway message and announces the result. If only that fails, trying again does nothing.
 func (m *Module) finish(ctx context.Context, guildID snowflake.ID, id int64) error {
 	defer m.mu.Lock(guildID)()
 	g, err := m.load(ctx, id)
@@ -277,8 +277,18 @@ func (m *Module) finish(ctx context.Context, guildID snowflake.ID, id int64) err
 	}
 	if err := m.tell(ctx, g, m.entryCount(ctx, g.ID), "", g.WinnerIDs); err != nil {
 		m.app.Logger.Warn("announce giveaway result", slog.Any("err", err), slog.Int64("giveaway", g.ID))
+		return notPosted(g, g.WinnerIDs)
 	}
 	return nil
+}
+
+// notPosted tells whoever ended or rerolled the giveaway who won, because nobody else will hear about it.
+func notPosted(g *giveaway, winners []snowflake.ID) error {
+	won := "Nobody won."
+	if len(winners) > 0 {
+		won = "Won by " + mentions(winners) + ". Please tell them yourself."
+	}
+	return app.Errorf("Giveaway #%d is drawn, but I can't post the result in %s. %s", g.ID, discord.ChannelMention(g.ChannelID), won)
 }
 
 type tellPayload struct {
@@ -442,7 +452,8 @@ func (m *Module) reroll(d discord.SlashCommandInteractionData, e *handler.Comman
 		return err
 	}
 	if err := m.tell(e.Ctx, g, m.entryCount(e.Ctx, g.ID), "🔄 Reroll! ", fresh); err != nil {
-		return err
+		m.app.Logger.Warn("announce giveaway reroll", slog.Any("err", err), slog.Int64("giveaway", g.ID))
+		return notPosted(g, fresh)
 	}
 	return done(e, "Rerolled giveaway #%d.", g.ID)
 }
