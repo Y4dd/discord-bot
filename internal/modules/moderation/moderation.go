@@ -3,6 +3,8 @@ package moderation
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -597,19 +599,43 @@ func (m *Module) lock(locked bool) handler.SlashCommandHandler {
 		if !ok {
 			return app.Errorf("I can't see this channel's permissions.")
 		}
+		if _, ok := ch.(discord.GuildThread); ok {
+			return app.Errorf("Threads can't be locked on their own. Use this in the channel itself.")
+		}
 		// @everyone's role ID equals the guild ID. Preserve its other overwrites.
 		ow, _ := ch.PermissionOverwrites().Role(guildID)
 		allow, deny := ow.Allow, ow.Deny
 		send := discord.PermissionSendMessages | discord.PermissionSendMessagesInThreads | discord.PermissionCreatePublicThreads
-		if locked {
+		var oldAllow, oldDeny int64
+		err := m.app.DB.QueryRowContext(e.Ctx, `SELECT allow, deny FROM channel_locks WHERE channel_id = ?`, int64(channelID)).Scan(&oldAllow, &oldDeny)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		switch {
+		case locked && deny.Has(send):
+			return app.Errorf("Members already can't send messages here.")
+		case locked:
+			if _, err := m.app.DB.ExecContext(e.Ctx, `INSERT OR REPLACE INTO channel_locks (channel_id, allow, deny) VALUES (?, ?, ?)`,
+				int64(channelID), int64(allow&send), int64(deny&send)); err != nil {
+				return err
+			}
 			allow, deny = allow.Remove(send), deny.Add(send)
-		} else {
+		case err == nil:
+			allow, deny = allow.Remove(send).Add(discord.Permissions(oldAllow)), deny.Remove(send).Add(discord.Permissions(oldDeny))
+		case deny&send == 0:
+			return app.Errorf("This channel isn't locked.")
+		default: // locked by hand, or before locks were remembered
 			deny = deny.Remove(send)
 		}
 		r := reason(d)
 		if err := e.Client().Rest.UpdatePermissionOverwrite(channelID, guildID,
 			discord.RolePermissionOverwriteUpdate{Allow: &allow, Deny: &deny}, rest.WithReason(r)); err != nil {
 			return fmt.Errorf("update overwrite: %w", err)
+		}
+		if !locked {
+			if _, err := m.app.DB.ExecContext(e.Ctx, `DELETE FROM channel_locks WHERE channel_id = ?`, int64(channelID)); err != nil {
+				return err
+			}
 		}
 		action, text := ActionUnlock, "🔓 Channel unlocked."
 		if locked {

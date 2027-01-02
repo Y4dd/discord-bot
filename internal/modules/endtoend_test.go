@@ -179,8 +179,29 @@ func testModeration(w *world) {
 	w.ok(owner, "/purge", obj{"amount": 1})
 	w.ok(owner, "/slowmode", obj{"interval": "10s"})
 	w.ok(owner, "/slowmode", obj{"interval": "off"})
+
+	everyone := func() (allow, deny discord.Permissions) {
+		ch, _ := w.client.Caches.Channel(general)
+		ow, _ := ch.PermissionOverwrites().Role(guildID)
+		return ow.Allow, ow.Deny
+	}
+	w.refused(w.run(owner, general, "/unlock", nil), "isn't locked")
+	// Unlocking puts back what was there: here nobody may write, but everybody may open threads.
+	w.mu.Lock()
+	w.channels[general]["permission_overwrites"] = []any{obj{"id": guildID, "type": 0,
+		"allow": fmt.Sprint(int64(discord.PermissionCreatePublicThreads)), "deny": fmt.Sprint(int64(discord.PermissionSendMessages | discord.PermissionAddReactions))}}
+	w.addChannel(w.channels[general])
+	w.mu.Unlock()
+	allow, deny := everyone()
 	w.ok(owner, "/lock", obj{"reason": "raid"})
+	if a, d := everyone(); a != 0 || !d.Has(discord.PermissionSendMessages, discord.PermissionCreatePublicThreads, discord.PermissionAddReactions) {
+		w.t.Errorf("locked: allow %v, deny %v", a, d)
+	}
+	w.refused(w.run(owner, general, "/lock", nil), "already can't")
 	w.ok(owner, "/unlock", nil)
+	if a, d := everyone(); a != allow || d != deny {
+		w.t.Errorf("unlocked: allow %v, deny %v, want %v and %v", a, d, allow, deny)
+	}
 }
 
 func (w *world) joins(p *person) {
@@ -600,32 +621,57 @@ func testGiveaways(w *world) {
 	w.clickOK(other, "Enter")
 	w.due("giveaways.end")
 	w.posted(general, "ongratulations")
-	w.says(w.ok(owner, "/giveaway reroll", obj{"giveaway": 1}), "")
+	w.says(w.ok(owner, "/giveaway reroll", obj{"giveaway": 1}), "Rerolled giveaway #1")
 	w.posted(general, "eroll")
 	w.ok(owner, "/giveaway start", obj{"prize": "Nothing", "duration": "1h"})
 	if len(w.complete(owner, "/giveaway end", "giveaway", "")) != 1 {
 		w.t.Error("no giveaway suggestion")
 	}
-	w.ok(owner, "/giveaway end", obj{"giveaway": 2})
+	w.says(w.ok(owner, "/giveaway end", obj{"giveaway": 2}), "Ended giveaway #2")
 	w.posted(general, "No one entered")
+
+	// The timer runs out while someone ends it by hand: there is one draw. Who left the server can't win.
+	w.ok(owner, "/giveaway start", obj{"prize": "Mug", "duration": "1h"})
+	w.clickOK(member, "Enter")
+	w.clickOK(other, "Enter")
+	if _, err := w.app.DB.Exec(`DELETE FROM giveaway_entries WHERE giveaway_id = 3 AND user_id = ?`, int64(other.id)); err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := w.app.DB.Exec(`INSERT INTO giveaway_entries VALUES (3, ?)`, int64(gone.id)); err != nil {
+		w.t.Fatal(err)
+	}
+	timer := make(chan struct{})
+	go func() { w.due("giveaways.end"); close(timer) }()
+	_ = w.run(owner, general, "/giveaway end", obj{"giveaway": 3}) // refused if the timer won
+	<-timer
+	won := 0
+	for _, m := range w.inChannel(general) {
+		if strings.Contains(text(m, "content"), "You won **Mug**") {
+			won++
+			w.says(text(m, "content"), member.id.String())
+		}
+	}
+	if won != 1 {
+		w.t.Errorf("winners were announced %d times", won)
+	}
 
 	w.ok(owner, "/giveaway start", obj{"prize": "Hat", "duration": "1h", "winners": 2})
 	for _, p := range []*person{member, other, owner} {
 		w.clickOK(p, "Enter")
 	}
-	msg, _ := w.control("/giveaway-enter/3")
+	msg, _ := w.control("/giveaway-enter/4")
 	w.mu.Lock()
 	w.messages = slices.DeleteFunc(w.messages, func(m obj) bool { return m["id"] == msg["id"] })
 	w.mu.Unlock()
 	w.due("giveaways.end") // the winners are announced even though the giveaway's message is gone
 	w.posted(general, "You won **Hat**")
 	var winners string
-	if err := w.app.DB.QueryRow(`SELECT winner_ids FROM giveaways WHERE id = 3`).Scan(&winners); err != nil {
+	if err := w.app.DB.QueryRow(`SELECT winner_ids FROM giveaways WHERE id = 4`).Scan(&winners); err != nil {
 		w.t.Fatal(err)
 	}
 	for _, p := range []*person{member, other, owner} {
 		if strings.Contains(winners, p.id.String()) {
-			w.ok(owner, "/giveaway reroll", obj{"giveaway": 3, "replace": p})
+			w.ok(owner, "/giveaway reroll", obj{"giveaway": 4, "replace": p})
 			break
 		}
 	}
@@ -639,8 +685,23 @@ func testReminders(w *world) {
 	if s := w.ok(owner, "/remind list", nil); strings.Contains(s, "stretch") {
 		w.t.Error("someone else's reminders are listed")
 	}
+	member.noDMs = true
+	w.refused(w.run(member, general, "/remind me", obj{"when": "2m", "text": "x", "dm": true}), "can't DM you")
 	w.due("reminders.fire")
 	w.posted(general, "stretch")
+	w.posted(general, "don't accept my DMs")
+	if strings.Contains(string(encode(w.inChannel(general))), "private one") {
+		w.t.Error("a private reminder was posted in the channel")
+	}
+	member.noDMs = false
+	w.ok(member, "/remind me", obj{"when": "2m", "text": "private two", "dm": true})
+	w.due("reminders.fire")
+	w.mu.Lock()
+	sent := string(encode(w.messages))
+	w.mu.Unlock()
+	if !strings.Contains(sent, "private two") || strings.Contains(string(encode(w.inChannel(general))), "private two") {
+		w.t.Error("a private reminder didn't arrive in DMs only")
+	}
 	w.ok(member, "/remind me", obj{"when": "1h", "text": "later"})
 	got := w.complete(member, "/remind cancel", "id", "")
 	if len(got) != 1 {
