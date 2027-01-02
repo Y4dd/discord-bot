@@ -204,15 +204,21 @@ func (r *Resolver) ytdlpInfo(ctx context.Context, target string, src Source, ful
 	}
 	if info.Type == "playlist" || len(info.Entries) > 0 {
 		var tracks []Track
-		for _, e := range info.Entries {
-			if e.Title == "[Private video]" || e.Title == "[Deleted video]" { // YouTube keeps them in playlists
-				continue
-			}
-			if t, ok := toTrack(e); ok {
-				tracks = append(tracks, t)
+		var add func([]ytdlpEntry)
+		add = func(entries []ytdlpEntry) {
+			for _, e := range entries {
+				if e.Title == "[Private video]" || e.Title == "[Deleted video]" { // YouTube keeps them in playlists
+					continue
+				}
+				if e.Type == "playlist" { // a channel is a list of lists: its videos, shorts and streams
+					add(e.Entries)
+				} else if t, ok := toTrack(e); ok {
+					tracks = append(tracks, t)
+				}
 			}
 		}
-		return tracks, nil
+		add(info.Entries)
+		return capTracks(tracks), nil
 	}
 	if t, ok := toTrack(info); ok {
 		return []Track{t}, nil

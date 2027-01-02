@@ -272,7 +272,7 @@ export async function settings(ctx) {
         row("Welcome channel", "Where welcome and goodbye messages go.", channel("welcome_channel")),
         row("Welcome message", "You can use {user}, {username}, {server} and {count}.", textarea("welcome_message", d.defaults.welcome_message)),
         row("Goodbye message", null, textarea("goodbye_message", d.defaults.goodbye_message)),
-        row("Roles for new members", "Given as soon as someone joins.", autoRoles()),
+        row("Roles for new members", "Given when someone joins, or once they accept the rules if the server asks for that.", autoRoles()),
         row("Verified role", "Given by the button from /verify-panel.", role("verify_role", "Off", true))),
       panel("Moderation", null,
         row("Mod log channel", null, channel("mod_log_channel")),

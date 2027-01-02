@@ -42,7 +42,9 @@ func (m *Module) startStream(parent context.Context, source string, seek time.Du
 	ctx, cancel := context.WithCancel(parent)
 
 	ytdlp := exec.CommandContext(ctx, m.app.Config.YtDlpPath,
-		"-f", "bestaudio/best", "--no-playlist", "--no-warnings", "--quiet", "--no-part", "-o", "-", "--", source)
+		"-f", "bestaudio/best", "--no-playlist",
+		"--playlist-items", "1", // a link to a list, say an album on an artist's page, would play as one endless song
+		"--no-warnings", "--quiet", "--no-part", "-o", "-", "--", source)
 	var ytdlpErr bytes.Buffer
 	ytdlp.Stderr = &ytdlpErr
 
