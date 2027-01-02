@@ -546,12 +546,16 @@ func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.Com
 		}
 		return 1
 	})
-	var added, removed []string
+	var added, removed, refused []string
 	for _, o := range p.Options {
 		has := slices.Contains(e.Member().RoleIDs, o.RoleID)
 		switch {
 		case chosen[o.RoleID] && !has:
-			if checkSelfAssignable(e.Client(), guildID, o.RoleID) != nil {
+			if err := checkSelfAssignable(e.Client(), guildID, o.RoleID); err != nil {
+				if p.Exclusive { // they keep the one they have
+					return err
+				}
+				refused = append(refused, discord.RoleMention(o.RoleID))
 				continue
 			}
 			if err := e.Client().Rest.AddMemberRole(guildID, userID, o.RoleID, reason); err != nil {
@@ -566,13 +570,16 @@ func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.Com
 		}
 	}
 	msg := "No changes."
-	if len(added)+len(removed) > 0 {
+	if len(added)+len(removed)+len(refused) > 0 {
 		var parts []string
 		if len(added) > 0 {
 			parts = append(parts, "Added "+strings.Join(added, ", "))
 		}
 		if len(removed) > 0 {
 			parts = append(parts, "Removed "+strings.Join(removed, ", "))
+		}
+		if len(refused) > 0 {
+			parts = append(parts, "I can't give out "+strings.Join(refused, ", ")+" right now, please tell a moderator")
 		}
 		msg = strings.Join(parts, ". ") + "."
 	}

@@ -577,6 +577,13 @@ func testRoles(w *world) {
 			w.t.Errorf("roles after switching = %v, %v; want only %v", member.roles, err, c.to)
 		}
 	}
+	// The same when the role they pick became a staff role: blue is kept, red isn't given.
+	w.client.Caches.AddRole(staff)
+	w.refused(w.click(member, "/role-select/2", red.String()), "can't be self-assignable")
+	if !slices.Equal(member.roles, []snowflake.ID{blue}) {
+		w.t.Errorf("roles after picking a staff role = %v, want blue kept", member.roles)
+	}
+	w.client.Caches.AddRole(plain)
 	w.ok(owner, "/rolepanel delete", obj{"panel": 4})
 	if _, err := w.app.DB.Exec(`UPDATE role_panels SET title = ? WHERE id = 1`, "Colors"+strings.Repeat("s", 94)); err != nil { // the longest title
 		w.t.Fatal(err)
@@ -593,6 +600,10 @@ func testRoles(w *world) {
 	}
 	w.says(w.clickOK(member, "/role-choose/3"), "Red")
 	w.ok(owner, "/rolepanel add", obj{"panel": 3, "role": red, "emoji": "🔴"})
+	w.clickOK(member, "/role-choose/3")
+	w.client.Caches.AddRole(staff)
+	w.says(w.clickOK(member, "/role-select/3", red.String(), blue.String()), "I can't give out "+discord.RoleMention(red))
+	w.client.Caches.AddRole(plain)
 	w.clickOK(member, "/role-choose/3")
 	w.clickOK(member, "/role-select/3", red.String(), blue.String())
 	panel := w.inChannel(general)[slices.IndexFunc(w.inChannel(general), func(m obj) bool { return strings.Contains(string(encode(m)), "panel #3") })]
