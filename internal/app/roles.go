@@ -87,7 +87,9 @@ func ParseEmoji(s string) (*discord.ComponentEmoji, bool) {
 		}
 		return &discord.ComponentEmoji{ID: id, Name: m[2], Animated: m[1] == "a"}, true
 	}
-	if len([]rune(s)) > 8 || strings.ContainsFunc(s, func(r rune) bool { return r <= unicode.MaxASCII && unicode.IsLetter(r) }) { // not a single (possibly composed) emoji
+	ascii := func(r rune) bool { return r <= unicode.MaxASCII }
+	if len([]rune(s)) > 8 || strings.ContainsFunc(s, func(r rune) bool { return ascii(r) && unicode.IsLetter(r) }) || // not a single (possibly composed) emoji
+		!strings.ContainsFunc(s, func(r rune) bool { return !ascii(r) }) { // "1", though 1️⃣ is one
 		return nil, false
 	}
 	return &discord.ComponentEmoji{Name: s}, true

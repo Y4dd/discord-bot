@@ -62,7 +62,9 @@ func matches(cfg guildcfg.Settings, id snowflake.ID, name string) bool {
 	if want.ID != 0 {
 		return id == want.ID
 	}
-	return id == 0 && name == want.Name
+	// Some keyboards add an invisible "show this as an emoji" character that Discord leaves out, or the other way round.
+	plain := func(s string) string { return strings.ReplaceAll(s, "\ufe0f", "") }
+	return id == 0 && plain(name) == plain(want.Name)
 }
 
 func (m *Module) onReaction(guildID, channelID, messageID snowflake.ID, emoji discord.PartialEmoji) {
