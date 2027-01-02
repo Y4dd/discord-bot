@@ -422,7 +422,13 @@ func testMemberLog(w *world) {
 	w.mu.Unlock()
 
 	w.ok(owner, "/config memberlog", nil)
-	leave() // trying to log this would leave a warning behind
+	leave()
+	time.Sleep(50 * time.Millisecond)
+	w.mu.Lock()
+	if len(w.logs) > 0 { // Discord refuses a message to no channel
+		w.t.Errorf("a leave was logged after turning that off: %v", w.logs)
+	}
+	w.mu.Unlock()
 	w.ok(owner, "/config welcome", obj{"channel": system})
 }
 
