@@ -62,9 +62,6 @@ func (m *Module) PlayQuery(ctx context.Context, r PlayRequest, query string, ful
 	if err != nil {
 		return nil, app.Errorf("%s", capitalize(err.Error()))
 	}
-	if len(resolved) == 0 {
-		return nil, app.Errorf("Nothing playable found.")
-	}
 	res, err := m.enqueue(ctx, r, resolved)
 	if err != nil {
 		return nil, err

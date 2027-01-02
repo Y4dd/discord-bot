@@ -136,6 +136,9 @@ func (r *Resolver) Resolve(ctx context.Context, input string, fullPlaylist bool,
 		tracks, err = r.ytdlpInfo(ctx, input, c.Source, fullPlaylist)
 		playlist = len(tracks) > 1
 	}
+	if err == nil && len(tracks) == 0 { // such as an empty or private playlist
+		err = errors.New("nothing playable found there")
+	}
 	if err != nil {
 		return nil, false, err
 	}
