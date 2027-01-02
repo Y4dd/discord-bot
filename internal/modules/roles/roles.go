@@ -445,15 +445,16 @@ func (m *Module) toggle(_ discord.ButtonInteractionData, e *handler.ComponentEve
 		}
 		return answer(e, "Removed %s.", discord.RoleMention(roleID))
 	}
+	// The new role first: if it fails, they keep the one they have.
+	if err := e.Client().Rest.AddMemberRole(guildID, userID, roleID, reason); err != nil {
+		return roleError(err)
+	}
 	if p.Exclusive {
 		for _, o := range p.Options {
 			if o.RoleID != roleID && slices.Contains(e.Member().RoleIDs, o.RoleID) {
 				_ = e.Client().Rest.RemoveMemberRole(guildID, userID, o.RoleID, reason)
 			}
 		}
-	}
-	if err := e.Client().Rest.AddMemberRole(guildID, userID, roleID, reason); err != nil {
-		return roleError(err)
 	}
 	return answer(e, "Gave you %s.", discord.RoleMention(roleID))
 }
@@ -517,6 +518,16 @@ func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.Com
 	}
 	guildID, userID := *e.GuildID(), e.User().ID
 	reason := rest.WithReason(fmt.Sprintf("Role panel #%d", p.ID))
+	// The new roles first: if that fails, they keep the ones they have.
+	slices.SortStableFunc(p.Options, func(a, b option) int {
+		switch {
+		case chosen[a.RoleID] == chosen[b.RoleID]:
+			return 0
+		case chosen[a.RoleID]:
+			return -1
+		}
+		return 1
+	})
 	var added, removed []string
 	for _, o := range p.Options {
 		has := slices.Contains(e.Member().RoleIDs, o.RoleID)

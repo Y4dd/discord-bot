@@ -29,7 +29,9 @@ func TestBackupBeforeUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := old.Exec(`INSERT INTO birthdays (guild_id, user_id, month, day) VALUES (1, 7, 1, 4); INSERT INTO birthday_runs VALUES (1, '2027-01-04');
-		INSERT INTO event_series (guild_id, name, ping_role_id, duration_s, tz, dtstart, next_start, creator_id, created_at, slot) VALUES (1, 'all', 1, 1, '', 1, 1, 1, 1, 1), (1, 'some', 5, 1, '', 1, 1, 1, 1, 1)`); err != nil {
+		INSERT INTO event_series (guild_id, name, ping_role_id, duration_s, tz, dtstart, next_start, creator_id, created_at, slot) VALUES (1, 'all', 1, 1, '', 1, 1, 1, 1, 1), (1, 'some', 5, 1, '', 1, 1, 1, 1, 1);
+		INSERT INTO giveaways (id, guild_id, channel_id, prize, winners, host_id, ends_at, status, winner_ids) VALUES (1, 1, 1, 'x', 2, 1, 1, 'ended', '20,31');
+		INSERT INTO giveaway_entries VALUES (1, 2), (1, 20), (1, 3), (1, 31)`); err != nil {
 		t.Fatal(err)
 	}
 	old.Close()
@@ -47,6 +49,10 @@ func TestBackupBeforeUpgrade(t *testing.T) {
 		var pings string // @everyone didn't ping anyone before, and must not start to
 		if err := conn.QueryRow(`SELECT GROUP_CONCAT(name || ping_role_id) FROM event_series`).Scan(&pings); err != nil || pings != "all0,some5" {
 			t.Errorf("events ping %q, %v", pings, err)
+		}
+		var drawn string // winners from before the upgrade don't win a reroll
+		if err := conn.QueryRow(`SELECT GROUP_CONCAT(user_id) FROM giveaway_entries WHERE drawn`).Scan(&drawn); err != nil || drawn != "20,31" {
+			t.Errorf("already drawn: %q, %v", drawn, err)
 		}
 		conn.Close()
 		if files, err := os.ReadDir(backupDir(path)); err != nil || len(files) != 1 {

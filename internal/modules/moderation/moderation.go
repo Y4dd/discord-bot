@@ -707,6 +707,9 @@ func (m *Module) lock(locked bool) handler.SlashCommandHandler {
 			deny = deny.Remove(send)
 		}
 		r := reason(d)
+		if err := e.DeferCreateMessage(false); err != nil {
+			return err
+		}
 		if err := e.Client().Rest.UpdatePermissionOverwrite(channelID, guildID,
 			discord.RolePermissionOverwriteUpdate{Allow: &allow, Deny: &deny}, rest.WithReason(r)); err != nil {
 			return fmt.Errorf("update overwrite: %w", err)
@@ -721,7 +724,9 @@ func (m *Module) lock(locked bool) handler.SlashCommandHandler {
 			action, text = ActionLock, "🔒 Channel locked."
 		}
 		_ = m.record(e.Ctx, &Case{GuildID: guildID, Action: action, TargetID: channelID, ModeratorID: e.User().ID, Reason: r})
-		return e.CreateMessage(discord.MessageCreate{Content: text + " " + r})
+		text += " " + r
+		_, err = e.UpdateInteractionResponse(discord.MessageUpdate{Content: &text, AllowedMentions: &discord.AllowedMentions{}})
+		return err
 	}
 }
 

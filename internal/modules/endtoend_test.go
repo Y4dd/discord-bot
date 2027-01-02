@@ -417,6 +417,32 @@ func testRoles(w *world) {
 		w.t.Errorf("panel suggestions = %v", got)
 	}
 	w.ok(owner, "/rolepanel create", obj{"title": "Any", "style": "dropdown"})
+	// Discord fails to give the new role: they keep the one they have.
+	w.ok(owner, "/rolepanel create", obj{"title": "One", "exclusive": true})
+	w.ok(owner, "/rolepanel add", obj{"panel": 4, "role": blue})
+	w.ok(owner, "/rolepanel add", obj{"panel": 4, "role": red})
+	fails := func(on bool) {
+		w.mu.Lock()
+		w.noRoles = on
+		w.mu.Unlock()
+	}
+	for _, c := range []struct {
+		to, from snowflake.ID
+		try      func(to snowflake.ID) error
+	}{
+		{red, blue, func(to snowflake.ID) error { return w.click(member, fmt.Sprintf("/role-toggle/4/%d", to)) }},
+		{blue, red, func(to snowflake.ID) error { return w.click(member, "/role-select/2", to.String()) }},
+	} {
+		fails(true)
+		if err := c.try(c.to); err == nil || !slices.Equal(member.roles, []snowflake.ID{c.from}) {
+			w.t.Errorf("roles after a failed switch = %v, %v; want only %v", member.roles, err, c.from)
+		}
+		fails(false)
+		if err := c.try(c.to); err != nil || !slices.Equal(member.roles, []snowflake.ID{c.to}) {
+			w.t.Errorf("roles after switching = %v, %v; want only %v", member.roles, err, c.to)
+		}
+	}
+	w.ok(owner, "/rolepanel delete", obj{"panel": 4})
 	if _, err := w.app.DB.Exec(`UPDATE role_panels SET title = ? WHERE id = 1`, "Colors"+strings.Repeat("s", 94)); err != nil { // the longest title
 		w.t.Fatal(err)
 	}
@@ -1098,7 +1124,7 @@ func testGiveaways(w *world) {
 	if _, err := w.app.DB.Exec(`DELETE FROM giveaway_entries WHERE giveaway_id = 3 AND user_id = ?`, int64(other.id)); err != nil {
 		w.t.Fatal(err)
 	}
-	if _, err := w.app.DB.Exec(`INSERT INTO giveaway_entries VALUES (3, ?)`, int64(gone.id)); err != nil {
+	if _, err := w.app.DB.Exec(`INSERT INTO giveaway_entries (giveaway_id, user_id) VALUES (3, ?)`, int64(gone.id)); err != nil {
 		w.t.Fatal(err)
 	}
 	timer := make(chan struct{})
@@ -1133,6 +1159,8 @@ func testGiveaways(w *world) {
 	for _, p := range []*person{member, other, owner} {
 		if strings.Contains(winners, p.id.String()) {
 			w.ok(owner, "/giveaway reroll", obj{"giveaway": 4, "replace": p})
+			// All three have been drawn now, and who was replaced doesn't get another turn.
+			w.refused(w.run(owner, general, "/giveaway reroll", obj{"giveaway": 4}), "Nobody is left")
 			break
 		}
 	}

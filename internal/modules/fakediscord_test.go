@@ -111,6 +111,7 @@ type world struct {
 	down      bool          // messages can't be posted because Discord has problems
 	noUnban   bool          // the bot may not lift bans
 	noArchive bool          // threads can't be archived because Discord has problems
+	noRoles   bool          // roles can't be given because Discord has problems
 	noHistory bool          // old messages can't be read because Discord has problems
 	holdEdits chan struct{} // while set, edits of messages wait for it to close, as when there are too many
 	logs      []string
@@ -462,6 +463,9 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		}
 		return 200, who.json()
 	case "PUT guilds members 6", "DELETE guilds members 6":
+		if w.noRoles && r.Method == "PUT" {
+			return 503, nil
+		}
 		who := w.people[id(3)]
 		who.roles = slices.DeleteFunc(who.roles, func(x snowflake.ID) bool { return x == id(5) })
 		if r.Method == "PUT" {
