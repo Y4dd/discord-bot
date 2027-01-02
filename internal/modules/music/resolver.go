@@ -63,12 +63,12 @@ func Classify(input string) Classified {
 		return Classified{Source: SourceSearch}
 	}
 	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
-	switch {
-	case host == "youtube.com" || host == "m.youtube.com" || host == "music.youtube.com" || host == "youtu.be":
+	switch host {
+	case "youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be":
 		return Classified{Source: SourceYouTube}
-	case host == "soundcloud.com" || host == "m.soundcloud.com" || host == "on.soundcloud.com":
+	case "soundcloud.com", "m.soundcloud.com", "on.soundcloud.com":
 		return Classified{Source: SourceSoundCloud}
-	case host == "open.spotify.com":
+	case "open.spotify.com":
 		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 		// Paths may be localized: /intl-de/track/<id>
 		if len(parts) > 0 && strings.HasPrefix(parts[0], "intl-") {
@@ -202,7 +202,7 @@ func (r *Resolver) ytdlpInfo(ctx context.Context, target string, src Source, ful
 
 func (r *Resolver) resolveSpotify(ctx context.Context, c Classified) ([]Track, bool, error) {
 	if r.spotify == nil {
-		return nil, false, errors.New("Spotify links need SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET to be configured")
+		return nil, false, errors.New("Spotify links need SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET to be configured") //nolint:staticcheck // Spotify is a name
 	}
 	if c.SpotifyID == "" {
 		return nil, false, errors.New("only Spotify track, album and playlist links are supported")

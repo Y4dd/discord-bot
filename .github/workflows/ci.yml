@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.26" # keep in step with the Dockerfile's golang image
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version: "${{ env.GO_VERSION }}", check-latest: true }
+      - run: go test -race -tags nodave ./...
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version: "${{ env.GO_VERSION }}", check-latest: true }
+      - uses: golangci/golangci-lint-action@v10
+        with: { version: v2.16.0 }
+
+  # Can fail without a code change, when a new hole is published: update what it names.
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version: "${{ env.GO_VERSION }}", check-latest: true }
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags nodave ./...
+
+  # The other jobs skip libdave (nodave), so this is the one that compiles what gets deployed.
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build --target build .

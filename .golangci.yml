@@ -1,0 +1,18 @@
+version: "2"
+
+run:
+  build-tags: [nodave] # the same build the tests use; CI's image job compiles the real one
+
+linters:
+  settings:
+    errcheck:
+      exclude-functions:
+        - (*database/sql.Tx).Rollback # deferred after Commit, where it always fails
+  exclusions:
+    presets: [std-error-handling] # unchecked Close, RemoveAll and prints
+    rules:
+      - path: _test\.go
+        linters: [errcheck]
+
+formatters:
+  enable: [gofmt]

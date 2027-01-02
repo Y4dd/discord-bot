@@ -142,7 +142,11 @@ See [docs/TESTING.md](docs/TESTING.md) for the manual test plan against a real s
 ```sh
 go test -tags nodave ./...                                      # unit tests (no network)
 go test -tags "nodave integration" ./internal/modules/music/    # real YouTube/SoundCloud streaming
+golangci-lint run                                               # lint and formatting (.golangci.yml)
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags nodave ./...   # known security holes
 ```
+
+CI runs all of these except the streaming test, plus the image's build stage, on every pull request and every push to `main`.
 
 ### Layout
 
