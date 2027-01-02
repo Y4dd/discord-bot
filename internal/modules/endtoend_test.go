@@ -585,6 +585,10 @@ func testRoles(w *world) {
 		w.t.Errorf("roles after picking a staff role = %v, want blue kept", member.roles)
 	}
 	w.client.Caches.AddRole(plain)
+	// The new role works but the old one can't be taken away: they hear that they have both.
+	forbid := fmt.Sprintf("DELETE guilds/%d/members/%d/roles/%d", guildID, member.id, blue)
+	w.says(w.without(forbid, func() string { return w.clickOK(member, fmt.Sprintf("/role-toggle/4/%d", red)) }), "couldn't take away")
+	w.says(w.clickOK(member, fmt.Sprintf("/role-toggle/4/%d", red)), "Removed")
 	w.ok(owner, "/rolepanel delete", obj{"panel": 4})
 	if _, err := w.app.DB.Exec(`UPDATE role_panels SET title = ? WHERE id = 1`, "Colors"+strings.Repeat("s", 94)); err != nil { // the longest title
 		w.t.Fatal(err)
@@ -1675,7 +1679,7 @@ func testTickets(w *world) {
 	w.refused(w.run(owner, support, "/ticket reopen", obj{"ticket": 1}), "is open")
 	w.clickOK(member, "/ticket-close/1") // its button works again
 
-	w.clickOK(member, "Open a ticket")
+	w.says(w.without(fmt.Sprintf("/thread-members/%d", member.id), func() string { return w.clickOK(member, "Open a ticket") }), "If you can't see it")
 	msg, _ = w.control("/ticket-close/2")
 	thread = msg["channel_id"].(snowflake.ID)
 	w.mu.Lock()
