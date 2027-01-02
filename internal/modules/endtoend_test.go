@@ -948,6 +948,16 @@ func testPlaylists(w *world) {
 	w.ok(member, "/playlist rename", obj{"playlist": "Chill", "name": "Focus"})
 	w.says(w.ok(member, "/playlist play", obj{"playlist": "Focus", "next": true}), "Focus")
 	w.ok(member, "/playlist save-queue", obj{"playlist": "Tonight"})
+	w.ok(member, "/playlist create", obj{"name": "Long"})
+	for range 2 {
+		w.says(w.ok(member, "/playlist add", obj{"playlist": "Long", "query": "https://www.youtube.com/playlist?list=long"}), "200 tracks")
+	}
+	w.says(w.ok(member, "/playlist add", obj{"playlist": "Long", "query": "https://www.youtube.com/playlist?list=long"}), "**100** of 200")
+	w.says(w.ok(member, "/playlist play", obj{"playlist": "Long"}), "didn't fit, the queue holds 500")
+	w.refused(w.run(member, general, "/play", obj{"query": "one too many"}), "queue is full")
+	w.ok(member, "/queue clear", nil)
+	w.ok(member, "/playlist delete", obj{"playlist": "Long"})
+	w.clickOK(member, "Delete playlist")
 	w.refused(w.run(owner, general, "/playlist show", obj{"playlist": "Focus"}), "No playlist called")
 	if got := w.complete(member, "/playlist play", "playlist", ""); len(got) != 3 { // with Liked songs
 		w.t.Errorf("playlist suggestions = %v", got)

@@ -187,7 +187,7 @@ func (p *Player) advance(prev *Track, why outcome) {
 		}
 	}
 	p.current = next
-	p.paused = false
+	p.paused, p.frames, p.offset = false, 0, 0 // a volume change while next is starting would begin it where prev was
 	if next == nil {
 		p.loading = false // a skip may have discarded a track that was still starting
 	}
@@ -254,17 +254,20 @@ func (p *Player) play(t *Track, seek time.Duration) {
 	}
 }
 
-// Enqueue adds tracks and starts playback if idle. Returns the 1-based queue position of the first track.
-func (p *Player) Enqueue(tracks []*Track, playNext bool) (int, error) {
+// Enqueue adds as many of tracks as fit and starts playback if idle.
+// Returns how many were added and the 1-based queue position of the first one.
+func (p *Player) Enqueue(tracks []*Track, playNext bool) (added, pos int, err error) {
 	p.mu.Lock()
-	if len(p.queue)+len(tracks) > maxQueue {
+	room := maxQueue - len(p.queue)
+	if room <= 0 {
 		p.mu.Unlock()
-		return 0, app.Errorf("The queue is limited to %d tracks.", maxQueue)
+		return 0, 0, app.Errorf("The queue is full (%d tracks).", maxQueue)
 	}
+	tracks = tracks[:min(room, len(tracks))]
 	for _, t := range tracks {
 		t.ID = nextTrackID.Add(1)
 	}
-	pos := len(p.queue) + 1
+	pos = len(p.queue) + 1
 	if playNext {
 		p.queue = append(append([]*Track{}, tracks...), p.queue...)
 		pos = 1
@@ -276,10 +279,10 @@ func (p *Player) Enqueue(tracks []*Track, playNext bool) (int, error) {
 	if idle {
 		go p.advance(nil, finished)
 		if pos == 1 { // otherwise songs left from before come first
-			return 0, nil
+			return len(tracks), 0, nil
 		}
 	}
-	return pos, nil
+	return len(tracks), pos, nil
 }
 
 func (p *Player) Skip() *Track {

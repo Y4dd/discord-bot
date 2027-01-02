@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os/exec"
 	"regexp"
@@ -238,7 +239,7 @@ func (r *Resolver) resolveSpotify(ctx context.Context, c Classified) ([]Track, b
 	case "track":
 		t, err := r.spotify.GetTrack(ctx, id)
 		if err != nil {
-			return nil, false, fmt.Errorf("spotify: %w", err)
+			return nil, false, spotifyError(err)
 		}
 		return []Track{spotifyTrack(t.SimpleTrack)}, false, nil
 	case "album":
@@ -257,7 +258,7 @@ func (r *Resolver) resolveSpotify(ctx context.Context, c Classified) ([]Track, b
 			}
 		}
 		if err != nil {
-			return nil, false, fmt.Errorf("spotify: %w", err)
+			return nil, false, spotifyError(err)
 		}
 		return capTracks(tracks), true, nil
 	case "playlist":
@@ -278,11 +279,19 @@ func (r *Resolver) resolveSpotify(ctx context.Context, c Classified) ([]Track, b
 			}
 		}
 		if err != nil {
-			return nil, false, fmt.Errorf("spotify: %w", err)
+			return nil, false, spotifyError(err)
 		}
 		return capTracks(tracks), true, nil
 	}
 	return nil, false, errors.New("unsupported Spotify link")
+}
+
+func spotifyError(err error) error {
+	var e spotify.Error
+	if errors.As(err, &e) && (e.Status == http.StatusNotFound || e.Status == http.StatusForbidden) {
+		return errors.New("Spotify won't share that link with bots. Private playlists and ones made by Spotify can't be loaded") //nolint:staticcheck // Spotify is a name
+	}
+	return fmt.Errorf("couldn't load that from Spotify: %w", err)
 }
 
 // spotifyTrack maps Spotify metadata to a lazily-searched YouTube track.

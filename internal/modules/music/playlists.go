@@ -262,7 +262,7 @@ func (m *Module) plPlay(d discord.SlashCommandInteractionData, e *handler.Comman
 	if err != nil {
 		return err
 	}
-	msg := fmt.Sprintf("📃 Queued **%d tracks** from **%s**.", len(res.Tracks), p.Label())
+	msg := fmt.Sprintf("📃 Queued **%s** from **%s**.", res.Count(), p.Label())
 	_, err = e.UpdateInteractionResponse(discord.MessageUpdate{Content: &msg})
 	return err
 }
@@ -277,7 +277,7 @@ func (m *Module) plAdd(d discord.SlashCommandInteractionData, e *handler.Command
 	}
 	resolved, isList, err := m.resolver.Resolve(e.Ctx, d.String("query"), d.Bool(fullPlaylistOpt.Name), e.User().ID)
 	if err != nil {
-		return app.Errorf("Couldn't load that: %s", err.Error())
+		return app.Errorf("%s", capitalize(err.Error()))
 	}
 	n, err := m.playlists.Append(e.Ctx, p.ID, resolved, e.User().ID)
 	if err != nil {
@@ -297,11 +297,11 @@ func (m *Module) plAdd(d discord.SlashCommandInteractionData, e *handler.Command
 }
 
 func (m *Module) plAddCurrent(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
-	player := m.player(*e.GuildID())
-	if player == nil || player.Snapshot().Current == nil {
-		return app.Errorf("Nothing is playing.")
+	tracks, err := m.SessionTracks(*e.GuildID(), false)
+	if err != nil {
+		return err
 	}
-	cur := *player.Snapshot().Current
+	cur := tracks[0]
 	p, err := m.editable(e, d)
 	if err != nil {
 		return err
@@ -314,20 +314,9 @@ func (m *Module) plAddCurrent(d discord.SlashCommandInteractionData, e *handler.
 
 func (m *Module) plSaveQueue(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	guildID, user := *e.GuildID(), e.User()
-	player := m.player(guildID)
-	if player == nil {
-		return app.Errorf("Nothing is playing.")
-	}
-	snap := player.Snapshot()
-	var tracks []Track
-	if snap.Current != nil {
-		tracks = append(tracks, *snap.Current)
-	}
-	for _, t := range snap.Queue {
-		tracks = append(tracks, *t)
-	}
-	if len(tracks) == 0 {
-		return app.Errorf("The queue is empty.")
+	tracks, err := m.SessionTracks(guildID, true)
+	if err != nil {
+		return err
 	}
 
 	ref := d.String("playlist")
@@ -422,11 +411,11 @@ func (m *Module) plDeleteConfirm(_ discord.ButtonInteractionData, e *handler.Com
 
 // like adds the current track to the presser's personal "Liked songs".
 func (m *Module) like(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
-	player := m.player(*e.GuildID())
-	if player == nil || player.Snapshot().Current == nil {
-		return app.Errorf("Nothing is playing.")
+	tracks, err := m.SessionTracks(*e.GuildID(), false)
+	if err != nil {
+		return err
 	}
-	cur := *player.Snapshot().Current
+	cur := tracks[0]
 	p, err := m.playlists.Liked(e.Ctx, e.User().ID)
 	if err != nil {
 		return err

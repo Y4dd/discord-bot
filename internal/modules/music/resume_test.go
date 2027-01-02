@@ -88,7 +88,7 @@ func TestBrokenStreamResumes(t *testing.T) {
 			defer p.shutdown()
 			track := c.track
 			track.Playable = "song"
-			if _, err := p.Enqueue([]*Track{&track, {Playable: "next"}}, false); err != nil {
+			if _, _, err := p.Enqueue([]*Track{&track, {Playable: "next"}}, false); err != nil {
 				t.Fatal(err)
 			}
 			for deadline := time.Now().Add(5 * time.Second); ; {

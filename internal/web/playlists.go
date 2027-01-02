@@ -126,7 +126,7 @@ func (s *Server) playPlaylist(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return message{fmt.Sprintf("Queued %d tracks from %s", len(res.Tracks), p.Name)}, nil
+	return message{fmt.Sprintf("Queued %s from %s", res.Count(), p.Name)}, nil
 }
 
 // addToPlaylist appends a search result or link, the current track, or the whole queue.
@@ -143,13 +143,14 @@ func (s *Server) addToPlaylist(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var n int
+	var n, found int
 	switch in.From {
 	case "current", "queue":
 		tracks, err := s.music.SessionTracks(r.guildID, in.From == "queue")
 		if err != nil {
 			return nil, err
 		}
+		found = len(tracks)
 		n, err = s.music.Playlists().Append(r.Context(), p.ID, tracks, r.member.User.ID)
 		if err != nil {
 			return nil, err
@@ -158,11 +159,14 @@ func (s *Server) addToPlaylist(r *request) (any, error) {
 		if in.Query == "" || len(in.Query) > 500 {
 			return nil, app.Errorf("Enter a link or something to search for.")
 		}
-		if n, err = s.music.AddToPlaylist(r.Context(), p, r.member.User.ID, in.Query, in.FullPlaylist); err != nil {
+		if n, found, err = s.music.AddToPlaylist(r.Context(), p, r.member.User.ID, in.Query, in.FullPlaylist); err != nil {
 			return nil, err
 		}
 	default:
 		return nil, app.Errorf("Invalid request.")
+	}
+	if n < found {
+		return message{fmt.Sprintf("Added %d of %d tracks: %s is now full", n, found, p.Name)}, nil
 	}
 	if n == 1 {
 		return message{"Added 1 track to " + p.Name}, nil

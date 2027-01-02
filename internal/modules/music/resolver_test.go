@@ -2,9 +2,15 @@ package music
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/zmb3/spotify/v2"
 )
 
 func TestClassify(t *testing.T) {
@@ -92,5 +98,25 @@ echo '{"_type":"playlist","entries":[
 	tracks, isList, err := (&Resolver{ytdlp: script}).Resolve(context.Background(), "https://www.youtube.com/@x", false, 1)
 	if err != nil || !isList || len(tracks) != 3 || tracks[0].Title != "A" || tracks[2].Title != "C" {
 		t.Errorf("channel = %v, %v, %v", tracks, isList, err)
+	}
+}
+
+func TestSpotifyPlaylistNotShared(t *testing.T) {
+	status := http.StatusNotFound
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		fmt.Fprintf(w, `{"error":{"status":%d,"message":"Resource not found"}}`, status)
+	}))
+	defer srv.Close()
+	r := &Resolver{spotify: spotify.New(srv.Client(), spotify.WithBaseURL(srv.URL+"/"))}
+	for _, c := range []struct {
+		status int
+		want   string
+	}{{404, "Private playlists"}, {403, "Private playlists"}, {500, "couldn't load that from Spotify: Resource not found"}} {
+		status = c.status
+		_, _, err := r.Resolve(t.Context(), "https://open.spotify.com/playlist/abc", false, 1)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%d: %v, want %q", c.status, err, c.want)
+		}
 	}
 }
