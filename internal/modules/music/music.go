@@ -263,6 +263,14 @@ var fullPlaylistOpt = discord.ApplicationCommandOptionBool{
 	Name: "full-playlist", Description: "If a video link is part of a playlist or mix, add all of it (default: just the video)",
 }
 
+// textChannel is where the music's messages go: the current channel, unless the member may not write there.
+func textChannel(e *handler.CommandEvent) snowflake.ID {
+	if app.RequireCanPost(e) != nil {
+		return 0
+	}
+	return e.Channel().ID()
+}
+
 func (m *Module) play(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	guildID := *e.GuildID()
 	channelID, err := m.StartableChannel(e.Ctx, guildID, e.Member())
@@ -273,7 +281,7 @@ func (m *Module) play(d discord.SlashCommandInteractionData, e *handler.CommandE
 		return err
 	}
 	res, err := m.PlayQuery(e.Ctx, PlayRequest{
-		GuildID: guildID, VoiceChannel: channelID, TextChannel: e.Channel().ID(), Member: e.Member(), Next: d.Bool("next"),
+		GuildID: guildID, VoiceChannel: channelID, TextChannel: textChannel(e), Member: e.Member(), Next: d.Bool("next"),
 	}, d.String("query"), d.Bool(fullPlaylistOpt.Name))
 	if err != nil {
 		return err
