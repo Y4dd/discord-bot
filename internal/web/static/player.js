@@ -1,5 +1,5 @@
 // The live music session: polling, the player bar and the queue page.
-import { api, ask, clock, count, fill, h, icon, iconButton, run, sortable, span, thumb, toast, trackTitle } from "./util.js";
+import { api, ask, clock, count, fill, h, icon, iconButton, refill, run, sortable, span, thumb, toast, trackTitle } from "./util.js";
 
 const POLL = 2000;
 
@@ -88,10 +88,13 @@ class Bar {
     this.total = h("span", { class: "num" });
     this.seek = h("input", { type: "range", min: "0", step: "1", "aria-label": "Position in the track",
       oninput: () => { this.seeking = true; this.elapsed.textContent = clock(this.seek.value); },
-      onchange: async () => { await session.act(null, "seek", { position: Number(this.seek.value) }); this.seeking = false; } });
+      onchange: async () => { this.seeking = "sent"; await session.act(null, "seek", { position: Number(this.seek.value) }); this.seeking = false; } });
     this.volume = h("input", { type: "range", min: "0", max: "200", step: "5", "aria-label": "Volume",
       oninput: () => { this.sliding = true; this.level.textContent = `${this.volume.value}%`; },
-      onchange: async () => { await session.act(null, "volume", { volume: Number(this.volume.value) }); this.sliding = false; } });
+      onchange: async () => { this.sliding = "sent"; await session.act(null, "volume", { volume: Number(this.volume.value) }); this.sliding = false; } });
+    // Dragging a slider away and back to where it was sends no change event.
+    for (const [slider, held] of [[this.seek, "seeking"], [this.volume, "sliding"]])
+      for (const end of ["pointerup", "pointercancel"]) slider.addEventListener(end, () => setTimeout(() => { if (this[held] === true) this[held] = false; }, 100));
     this.level = h("output", { class: "num" });
     this.el = h("footer", { class: "bar", hidden: true, "aria-label": "Player" }, this.now,
       h("div", { class: "transport" },
@@ -239,12 +242,10 @@ export class QueuePage {
     if (document.activeElement !== this.volume) this.volume.value = s.volume;
 
     if (rerender) {
-      const focused = document.activeElement?.closest?.(".track")?.dataset.id;
-      fill(this.list, queue.map((t, i) => trackRow(t, i, { people, extra: " ", grip: !s.blocked, buttons: s.blocked ? [] : [
+      refill(this.list, queue.map((t, i) => trackRow(t, i, { people, extra: " ", grip: !s.blocked, buttons: s.blocked ? [] : [
         iconButton("play", `Play ${t.title} now`, (e) => this.s.act(e.currentTarget, "jump", { id: t.id })),
         iconButton("x", `Remove ${t.title}`, (e) => this.s.act(e.currentTarget, "remove", { id: t.id })),
       ] })));
-      if (focused) this.list.querySelector(`[data-id="${CSS.escape(focused)}"] .grip`)?.focus();
     }
     this.times();
   }

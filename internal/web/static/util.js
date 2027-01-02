@@ -160,6 +160,13 @@ export function field(label, control, hint) {
   return h("div", null, h("label", { for: control.id }, label), control, hint && h("p", { class: "small muted" }, hint));
 }
 
+/** Redraws the rows of a sortable list. Whoever moves a row with the keyboard stays on it. */
+export function refill(list, rows) {
+  const focused = list.contains(document.activeElement) && document.activeElement.closest(".track")?.dataset.id;
+  fill(list, rows);
+  if (focused) list.querySelector(`[data-id="${CSS.escape(focused)}"] .grip`)?.focus();
+}
+
 /** Makes the rows of a list reorderable by dragging their .grip, or with the arrow keys on it. */
 export function sortable(list, onMove) {
   list.addEventListener("keydown", (e) => {
