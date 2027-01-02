@@ -86,6 +86,7 @@ except `/lock` and `/unlock`, which announce themselves on purpose.
 - [ ] 2.5 `/case revoke case:1` again → error "already revoked". `/case revoke` on the timeout case → error "not a warning".
 - [ ] 2.6 `/case clear user:@member` → "Revoked 1 warning".
 - [ ] 2.7 `/case show case:2` → shows that case. `/case reason case:2 reason:updated` → `/case show case:2` shows the new reason.
+- [ ] 2.7a The mod log shows who revoked, cleared or reworded a case, also when done on the dashboard. A moderator can't do it to their own record.
 
 **Hierarchy & safety**
 - [ ] 2.8 `/warn user:@<yourself>` → "You can't moderate yourself."
@@ -100,6 +101,7 @@ except `/lock` and `/unlock`, which announce themselves on purpose.
 - [ ] 2.15 `/timeout duration:30d` → error (max 28 days). `duration:abc` → "Invalid duration".
 
 **Bans (temp ban persists across restarts)**
+- [ ] 2.15a Take **Ban Members** from the bot and `/ban` the member → refused, and they get no DM. Give it back.
 - [ ] 2.16 `/ban user:@member duration:2m delete_messages:Last hour` → "Banned for 2m", member removed.
 - [ ] 2.17 Immediately `docker compose restart bot`, wait ~2 minutes → member is **unbanned automatically**, and an
   "UNBAN · Temporary ban expired" case appears in the mod log. Re-invite the member.
@@ -109,6 +111,7 @@ except `/lock` and `/unlock`, which announce themselves on purpose.
 **Channel tools**
 - [ ] 2.20 Post ~5 messages from each account in `#general`. `/purge amount:20 user:@member` → only the member's messages are deleted.
 - [ ] 2.21 `/purge amount:3` → the last 3 messages are deleted.
+- [ ] 2.21a Pin a message, `/purge amount:5` → the pinned message stays, and the answer says so.
 - [ ] 2.22 `/slowmode interval:10s` → member is limited to one message every 10s. `/slowmode interval:off` → disabled.
 - [ ] 2.22a Take **Ban Members** from the bot before a temporary ban ends → a notice in the mod log. Give it back and restart → they are unbanned.
 - [ ] 2.22b Ban someone for 2 minutes, unban them in Server Settings → Bans, ban them again there → they stay banned.

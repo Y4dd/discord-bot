@@ -154,13 +154,39 @@ func testModeration(w *world) {
 	w.posted(modLog, "spam")
 	w.says(warn(), "Escalated: timed out")
 	w.says(w.ok(owner, "/case history", obj{"user": member}), "2 active warnings")
+	w.says(string(encode(w.sent())), "You have been timed out for") // the automatic punishment is announced to them
+	warned := &person{id: member.id, name: member.name, perms: owner.perms}
+	w.refused(w.run(warned, general, "/case revoke", obj{"case": 1}), "your own record")
+	w.refused(w.run(warned, general, "/case clear", obj{"user": member}), "your own record")
+	w.refused(w.run(warned, general, "/case reason", obj{"case": 1, "reason": "nothing"}), "your own record")
 	w.ok(owner, "/case revoke", obj{"case": 1})
+	w.posted(modLog, "revoked warning #1")
 	w.refused(w.run(owner, general, "/case revoke", obj{"case": 1}), "already revoked")
 	w.refused(w.run(owner, general, "/case revoke", obj{"case": 3}), "warning") // the automatic timeout
 	w.ok(owner, "/case reason", obj{"case": 2, "reason": "updated"})
+	w.posted(modLog, "Now: updated")
 	w.says(w.ok(owner, "/case show", obj{"case": 2}), "updated")
 	w.refused(w.run(owner, general, "/case show", obj{"case": 999}), "not found")
 	w.says(w.ok(owner, "/case clear", obj{"user": member}), "Revoked 1 warning ")
+	w.posted(modLog, "revoked 1 warning of")
+	banAt := func(n int) (old int) {
+		if _, err := w.app.Settings.Update(w.t.Context(), guildID, func(s *guildcfg.Settings) { old, s.WarnBanAt = s.WarnBanAt, n }); err != nil {
+			w.t.Fatal(err)
+		}
+		return old
+	}
+	old := banAt(1)
+	w.botLacks = discord.PermissionBanMembers
+	w.says(warn(), "I need the **Ban Members** permission")
+	w.botLacks = 0
+	if strings.Contains(string(encode(w.sent())), "You have been banned") {
+		w.t.Error("someone was told about an automatic ban that didn't happen")
+	}
+	w.says(warn(), "Escalated: banned")
+	w.says(string(encode(w.sent())), "You have been banned: Automatic")
+	banAt(old)
+	w.ok(owner, "/unban", obj{"user_id": member.id.String()})
+	w.ok(owner, "/case clear", obj{"user": member})
 
 	w.refused(w.run(owner, general, "/warn", obj{"user": owner, "reason": "x"}), "yourself")
 	w.refused(w.run(owner, general, "/kick", obj{"user": w.people[selfID]}), "myself")
@@ -170,6 +196,13 @@ func testModeration(w *world) {
 	member.roles = nil
 	w.cacheMember(member)
 	w.refused(w.run(other, general, "/kick", obj{"user": owner}), "owner")
+	w.botLacks = discord.PermissionKickMembers | discord.PermissionBanMembers
+	w.refused(w.run(owner, general, "/kick", obj{"user": member, "reason": "not yet"}), "Kick Members")
+	w.refused(w.run(owner, general, "/ban", obj{"user": member, "reason": "not yet"}), "Ban Members")
+	w.botLacks = 0
+	if strings.Contains(string(encode(w.sent())), "not yet") {
+		w.t.Error("someone was told about a kick or ban that didn't happen")
+	}
 	w.ok(owner, "/kick", obj{"user": member, "reason": "out"})
 
 	w.ok(owner, "/timeout", obj{"user": member, "duration": "2m"})
@@ -242,6 +275,11 @@ func testModeration(w *world) {
 			w.t.Error("a purged message is still there")
 		}
 	}
+	w.mu.Lock()
+	w.store(general, obj{"content": "the rules", "pinned": true}, other.id)
+	w.mu.Unlock()
+	w.says(w.ok(owner, "/purge", obj{"amount": 10}), "Kept 1 pinned")
+	w.posted(general, "the rules")
 	w.ok(owner, "/purge", obj{"amount": 1})
 	w.ok(owner, "/slowmode", obj{"interval": "10s"})
 	w.ok(owner, "/slowmode", obj{"interval": "off"})

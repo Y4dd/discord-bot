@@ -81,8 +81,8 @@ func (s *Server) editCase(r *request) (any, error) {
 	if n := len([]rune(in.Reason)); n < 1 || n > 400 {
 		return nil, app.Errorf("The reason must be 1-400 characters.")
 	}
-	if err := s.cases.UpdateReason(r.Context(), r.guildID, int(no), in.Reason); err != nil {
-		return nil, app.Errorf("%v", err)
+	if err := moderation.ChangeReason(r.Context(), s.app, r.guildID, int(no), in.Reason, r.member.User.ID); err != nil {
+		return nil, err
 	}
 	s.audit(r, "case reason changed", slog.Int64("case", no))
 	return message{fmt.Sprintf("Updated case #%d", no)}, nil
@@ -93,8 +93,8 @@ func (s *Server) revokeCase(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.cases.RevokeWarning(r.Context(), r.guildID, int(no)); err != nil {
-		return nil, app.Errorf("Case #%d can't be revoked: %v.", no, err)
+	if _, err := moderation.RevokeWarning(r.Context(), s.app, r.guildID, int(no), r.member.User.ID); err != nil {
+		return nil, err
 	}
 	s.audit(r, "warning revoked", slog.Int64("case", no))
 	return message{fmt.Sprintf("Revoked warning #%d", no)}, nil
