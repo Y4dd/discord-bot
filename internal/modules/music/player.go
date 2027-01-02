@@ -140,7 +140,7 @@ func (p *Player) onStreamEnd(s *audioStream) {
 	default:
 		outcome = failed
 		p.m.app.Logger.Warn("stream ended with error", slog.Any("err", s.err), slog.String("track", prev.Title))
-		p.say("⚠️ Playback of **%s** failed: %v", prev.Title, s.err)
+		p.say("⚠️ Playback of **%s** failed: %s", prev.Title, plainReason(s.err.Error()))
 	}
 	go p.advance(prev, outcome)
 }

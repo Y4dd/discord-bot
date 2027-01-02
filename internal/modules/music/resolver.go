@@ -178,7 +178,10 @@ func (r *Resolver) ytdlpInfo(ctx context.Context, target string, src Source, ful
 		if errors.As(err, &execErr) {
 			return nil, fmt.Errorf("yt-dlp is not installed or not on PATH")
 		}
-		return nil, fmt.Errorf("couldn't load that: %s", lastLine(stderr.String()))
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, errors.New("that took too long to look up. Try a link to a single song or a shorter list")
+		}
+		return nil, fmt.Errorf("couldn't load that: %s", plainReason(orDefault(lastLine(stderr.String()), err.Error())))
 	}
 	var info ytdlpEntry
 	if err := json.Unmarshal(out, &info); err != nil {
