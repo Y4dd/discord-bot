@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/handler"
 	"github.com/disgoorg/disgo/rest"
@@ -250,8 +251,8 @@ func (m *Module) add(d discord.SlashCommandInteractionData, e *handler.CommandEv
 	if err := app.CheckGrantable(e.Client(), *e.GuildID(), e.Member().Member, role.ID); err != nil {
 		return err
 	}
-	if role.Permissions&staffPerms != 0 {
-		return app.Errorf("For safety, roles with moderation or admin permissions can't be self-assignable.")
+	if err := checkSelfAssignable(e.Client(), *e.GuildID(), role.ID); err != nil {
+		return err
 	}
 	i := slices.IndexFunc(p.Options, func(o option) bool { return o.RoleID == role.ID })
 	if i < 0 && len(p.Options) >= maxOptions {
@@ -354,6 +355,17 @@ func (m *Module) autocomplete(e *handler.AutocompleteEvent) error {
 	return e.AutocompleteResult(choices)
 }
 
+// checkSelfAssignable is asked again on every click, because a role can get more permissions after it was added to a panel.
+func checkSelfAssignable(c *bot.Client, guildID, roleID snowflake.ID) error {
+	if err := app.CheckAssignable(c, guildID, roleID); err != nil {
+		return err
+	}
+	if role, _ := c.Caches.Role(guildID, roleID); role.Permissions&staffPerms != 0 {
+		return app.Errorf("For safety, roles with moderation or admin permissions can't be self-assignable.")
+	}
+	return nil
+}
+
 // ---- interactions ----
 
 // answer replies to a deferred interaction. Changing many roles takes longer than the 3 seconds Discord waits.
@@ -375,7 +387,7 @@ func (m *Module) toggle(_ discord.ButtonInteractionData, e *handler.ComponentEve
 	if !slices.ContainsFunc(p.Options, func(o option) bool { return o.RoleID == roleID }) {
 		return app.Errorf("That role is no longer on this panel.")
 	}
-	if err := app.CheckAssignable(e.Client(), *e.GuildID(), roleID); err != nil {
+	if err := checkSelfAssignable(e.Client(), *e.GuildID(), roleID); err != nil {
 		return err
 	}
 	if err := e.DeferCreateMessage(true); err != nil {
@@ -466,7 +478,7 @@ func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.Com
 		has := slices.Contains(e.Member().RoleIDs, o.RoleID)
 		switch {
 		case chosen[o.RoleID] && !has:
-			if app.CheckAssignable(e.Client(), guildID, o.RoleID) != nil {
+			if checkSelfAssignable(e.Client(), guildID, o.RoleID) != nil {
 				continue
 			}
 			if err := e.Client().Rest.AddMemberRole(guildID, userID, o.RoleID, reason); err != nil {

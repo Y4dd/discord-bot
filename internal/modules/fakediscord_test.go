@@ -104,6 +104,7 @@ type world struct {
 	asked     int // calls made before the current interaction
 	playing   bool
 	noEvents  bool          // the bot may not create events
+	botLacks  discord.Permissions
 	noUnban   bool          // the bot may not lift bans
 	holdEdits chan struct{} // while set, edits of messages wait for it to close, as when there are too many
 	logs      []string
@@ -645,7 +646,7 @@ func (w *world) send(who *person, channel snowflake.ID, typ int, data obj, messa
 	ch := w.channels[channel]
 	in := obj{"id": w.newID(), "application_id": selfID, "type": typ, "token": "token", "version": 1, "data": data, "channel_id": channel,
 		"channel": obj{"id": channel, "type": ch["type"], "name": ch["name"], "permissions": "0", "parent_id": ch["parent_id"]},
-		"locale":  "en-US", "app_permissions": fmt.Sprint(int64(discord.PermissionsAll)), "entitlements": []any{}, "authorizing_integration_owners": obj{}, "attachment_size_limit": 1000}
+		"locale":  "en-US", "entitlements": []any{}, "authorizing_integration_owners": obj{}, "attachment_size_limit": 1000}
 	if ch["type"] == 1 {
 		in["user"], in["context"] = who.json()["user"], 1
 	} else {
@@ -654,9 +655,11 @@ func (w *world) send(who *person, channel snowflake.ID, typ int, data obj, messa
 	if message != nil {
 		in["message"] = message
 	}
+	lacks := w.botLacks
 	if w.noEvents {
-		in["app_permissions"] = fmt.Sprint(int64(discord.PermissionsAll &^ (discord.PermissionManageEvents | discord.PermissionCreateEvents | discord.PermissionAdministrator)))
+		lacks |= discord.PermissionManageEvents | discord.PermissionCreateEvents
 	}
+	in["app_permissions"] = fmt.Sprint(int64(discord.PermissionsAll &^ lacks))
 	raw := encode(in)
 	w.replied, w.modal, w.choices, w.errors, w.asked = false, nil, nil, 0, len(w.calls)
 	w.mu.Unlock()

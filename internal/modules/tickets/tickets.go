@@ -99,6 +99,10 @@ func (m *Module) panel(d discord.SlashCommandInteractionData, e *handler.Command
 	if cfg.TicketSupportRole == 0 {
 		return app.Errorf("Set a support role first with `/config tickets`.")
 	}
+	const need = discord.PermissionCreatePrivateThreads | discord.PermissionSendMessagesInThreads | discord.PermissionManageThreads
+	if p := e.AppPermissions(); p != nil && !p.Has(need) {
+		return app.Errorf("Tickets are private threads in this channel. For those I still need: **%s**.", need.Remove(*p))
+	}
 	text := strings.TrimSpace(d.String("message"))
 	if text == "" {
 		text = "Need help? Click the button below to open a private ticket with the support team."
@@ -108,6 +112,11 @@ func (m *Module) panel(d discord.SlashCommandInteractionData, e *handler.Command
 		Components: []discord.LayoutComponent{discord.NewActionRow(discord.NewPrimaryButton("Open a ticket", "/ticket-open"))},
 	}); err != nil {
 		return fmt.Errorf("post panel: %w", err)
+	}
+	role, ok := e.Client().Caches.Role(*e.GuildID(), cfg.TicketSupportRole)
+	if p := e.AppPermissions(); ok && !role.Mentionable && p != nil && !p.Has(discord.PermissionMentionEveryone) {
+		return e.CreateMessage(app.Success("Ticket panel posted.\n\n⚠️ I can't ping %s, so they won't be added to tickets. Allow anyone to mention that role "+
+			"(Server Settings → Roles), or give me **Mention Everyone**.", role.Mention()))
 	}
 	return e.CreateMessage(app.Success("Ticket panel posted."))
 }
@@ -215,6 +224,7 @@ type responder interface {
 	User() discord.User
 	ApplicationID() snowflake.ID
 	Token() string
+	AppPermissions() *discord.Permissions
 	DeferCreateMessage(ephemeral bool, opts ...rest.RequestOpt) error
 }
 
@@ -225,6 +235,10 @@ func (m *Module) close(ctx context.Context, e responder, t *ticket, reason strin
 	}
 	if !canClose(t, e.Member(), cfg.TicketSupportRole) {
 		return app.Errorf("Only the ticket opener or support staff can close this ticket.")
+	}
+	// Checked first, or the ticket would count as closed while its thread stays open.
+	if p := e.AppPermissions(); p != nil && !p.Has(discord.PermissionManageThreads) {
+		return app.Errorf("I need the **Manage Threads** permission to close tickets.")
 	}
 	if err := e.DeferCreateMessage(false); err != nil {
 		return err

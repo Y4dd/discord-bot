@@ -47,10 +47,10 @@ func (m *Module) Register(r handler.Router) {
 }
 
 func (m *Module) Listeners() []bot.EventListener {
-	return []bot.EventListener{
+	return append(app.OnAdmitted(m.app.Logger, m.giveAutoRoles),
 		app.AsyncListener(m.app.Logger, m.onJoin),
 		app.AsyncListener(m.app.Logger, m.onLeave),
-	}
+	)
 }
 
 // Vars builds template variables for a member.
@@ -63,21 +63,23 @@ func Vars(user discord.User, guildName string, memberCount int) map[string]strin
 	}
 }
 
-func (m *Module) onJoin(e *events.GuildMemberJoin) {
-	ctx := context.Background()
+func (m *Module) giveAutoRoles(e *events.GenericGuildMember) {
 	guildID := e.GuildID
-	cfg, err := m.app.Settings.Get(ctx, guildID)
-	if err != nil {
+	cfg, err := m.app.Settings.Get(context.Background(), guildID)
+	if err != nil || e.Member.User.Bot {
 		return
 	}
-	if !e.Member.User.Bot {
-		for _, roleID := range cfg.AutoRoles {
-			if err := m.app.Client.Rest.AddMemberRole(guildID, e.Member.User.ID, roleID, rest.WithReason("Auto role")); err != nil {
-				m.app.Logger.Warn("auto role failed", slog.Any("err", err), slog.String("guild", guildID.String()), slog.String("role", roleID.String()))
-			}
+	for _, roleID := range cfg.AutoRoles {
+		if err := m.app.Client.Rest.AddMemberRole(guildID, e.Member.User.ID, roleID, rest.WithReason("Auto role")); err != nil {
+			m.app.Logger.Warn("auto role failed", slog.Any("err", err), slog.String("guild", guildID.String()), slog.String("role", roleID.String()))
 		}
 	}
-	if cfg.WelcomeChannel == 0 {
+}
+
+func (m *Module) onJoin(e *events.GuildMemberJoin) {
+	guildID := e.GuildID
+	cfg, err := m.app.Settings.Get(context.Background(), guildID)
+	if err != nil || cfg.WelcomeChannel == 0 {
 		return
 	}
 	if err := m.sendWelcome(guildID, cfg, e.Member.User); err != nil {
