@@ -293,26 +293,14 @@ func testModeration(w *world) {
 	})
 	w.ok(owner, "/unban", obj{"user_id": member.id.String()})
 	// The disk is full: what happened in Discord can't be saved, but the moderator hears that it did happen.
-	for _, table := range []string{"mod_cases", "jobs"} {
-		if _, err := w.app.DB.Exec(`CREATE TRIGGER full_` + table + ` BEFORE INSERT ON ` + table + ` BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`); err != nil {
-			w.t.Fatal(err)
-		}
-	}
-	if _, err := w.app.DB.Exec(`CREATE TRIGGER full_locks BEFORE DELETE ON channel_locks BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`); err != nil {
-		w.t.Fatal(err)
-	}
-	w.without("-", func() string { // nothing is refused, but the failures are logged
+	w.full(func() {
 		w.says(w.ok(owner, "/kick", obj{"user": member}), "Kicked <@12>.\\n⚠️ I couldn't save this as a case")
 		banned := w.ok(owner, "/ban", obj{"user": gone, "duration": "2m"})
 		w.says(banned, "Banned for 2m")
 		w.says(banned, "I won't lift it")
 		w.ok(owner, "/lock", nil)
 		w.says(w.ok(owner, "/unlock", nil), "Channel unlocked")
-		return ""
-	})
-	if _, err := w.app.DB.Exec(`DROP TRIGGER full_mod_cases; DROP TRIGGER full_jobs; DROP TRIGGER full_locks`); err != nil {
-		w.t.Fatal(err)
-	}
+	}, "INSERT ON mod_cases", "INSERT ON jobs", "DELETE ON channel_locks")
 	w.ok(owner, "/ban", obj{"user": gone})
 	w.ok(owner, "/unban", obj{"user_id": gone.id.String()})
 	w.refused(w.run(owner, general, "/unban", obj{"user_id": gone.id.String()}), "isn't banned")
@@ -660,6 +648,16 @@ func testRoles(w *world) {
 	w.ok(owner, "/rolepanel delete", obj{"panel": 1})
 	w.ok(owner, "/rolepanel delete", obj{"panel": 2})
 	member.roles = nil
+	// A panel that can't be saved doesn't stay behind.
+	before := len(w.inChannel(general))
+	w.full(func() {
+		if w.run(owner, general, "/rolepanel create", obj{"title": "Ghost"}) == nil {
+			w.t.Error("created a panel that isn't saved")
+		}
+	}, "UPDATE ON role_panels")
+	if n := len(w.inChannel(general)); n != before {
+		w.t.Errorf("%d messages of a panel that isn't saved", n-before)
+	}
 }
 
 func (w *world) chat(p *person, channel snowflake.ID, content string) obj {
@@ -1178,6 +1176,23 @@ func testEventChanges(w *world) {
 	w.channels[board], w.logs = gone, nil // the warning is expected
 	w.mu.Unlock()
 	w.ok(owner, "/event cancel", obj{"event": 2, "scope": "series"})
+	// One that can't be saved doesn't stay in Discord, because it would never start or remind anyone.
+	w.full(func() {
+		if err := w.run(owner, general, "/event create", obj{"location": "x"}); err != nil {
+			w.t.Fatal(err)
+		}
+		if w.submit(owner, obj{"title": "Ghost", "start": at(day), "duration": "1h", "repeat": "none"}) == nil {
+			w.t.Error("created an event without its reminders")
+		}
+	}, "INSERT ON jobs")
+	w.mu.Lock()
+	if strings.Contains(string(encode(w.native)), "Ghost") {
+		w.t.Error("an event that isn't saved stayed in Discord")
+	}
+	w.mu.Unlock()
+	if strings.Contains(w.ok(owner, "/event list", nil), "Ghost") {
+		w.t.Error("an event that isn't saved is listed")
+	}
 }
 
 // panels counts the now-playing messages in the channels music is used from.
@@ -1449,6 +1464,16 @@ func testStarboard(w *world) {
 	if n := len(onBoard("rude")); n != 0 {
 		w.t.Errorf("a post taken off the starboard came back %d times", n)
 	}
+	// One that can't be saved is taken back, or every new star would post it again.
+	w.full(func() {
+		star(general, "unsaved", 2)
+		w.eventually("the failure to be logged", func() bool {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return strings.Contains(strings.Join(w.logs, ""), "save starboard post")
+		})
+		w.eventually("the post to be taken back", func() bool { return len(onBoard("unsaved")) == 0 })
+	}, "INSERT ON starboard_posts")
 }
 
 func testGiveaways(w *world) {
@@ -1549,6 +1574,18 @@ func testGiveaways(w *world) {
 	w.due("giveaways.end")
 	if during != 2 {
 		w.t.Errorf("tried to enter during %d draws, want 2", during)
+	}
+	// One that can't be saved isn't posted, because it would never end.
+	for _, write := range []string{"INSERT ON jobs", "UPDATE ON giveaways"} {
+		before := len(w.inChannel(general))
+		w.full(func() {
+			if w.run(owner, general, "/giveaway start", obj{"prize": "Ghost", "duration": "1h"}) == nil {
+				w.t.Errorf("%s failed, but the giveaway started", write)
+			}
+		}, write)
+		if n := len(w.inChannel(general)); n != before || len(w.complete(owner, "/giveaway end", "giveaway", "ghost")) != 0 {
+			w.t.Errorf("%s failed, but the giveaway stayed: %d new messages", write, n-before)
+		}
 	}
 }
 
@@ -1826,6 +1863,11 @@ func testBirthdays(w *world) {
 	outage(false)
 	if n := len(w.inChannel(system)); n != before {
 		w.t.Error("congratulated without the birthday role, which would never follow")
+	}
+	// No role either, if it can't be saved when to take it away.
+	w.full(func() { w.due("birthdays.tick") }, "INSERT ON jobs WHEN NEW.type = 'birthdays.unrole'")
+	if slices.Contains(member.roles, blue) {
+		w.t.Error("gave a birthday role that would stay forever")
 	}
 	w.due("birthdays.tick")
 	w.posted(system, "irthday")

@@ -333,7 +333,10 @@ func (m *Module) createSubmit(e *handler.ModalEvent) error {
 		_ = m.app.Client.Rest.DeleteGuildScheduledEvent(s.GuildID, ev.ID)
 		return err
 	}
-	if err := m.scheduleOccurrence(e.Ctx, s); err != nil {
+	if err := m.scheduleOccurrence(e.Ctx, s); err != nil { // it would never start, remind or repeat
+		_ = m.app.Scheduler.CancelPrefix(e.Ctx, fmt.Sprintf("event:%d:", s.ID))
+		_ = m.store.Delete(e.Ctx, s.ID)
+		_ = m.app.Client.Rest.DeleteGuildScheduledEvent(s.GuildID, ev.ID)
 		return err
 	}
 	_, err = e.UpdateInteractionResponse(discord.MessageUpdate{

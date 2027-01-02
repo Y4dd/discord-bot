@@ -168,9 +168,13 @@ func (m *Module) update(guildID, channelID, messageID snowflake.ID, add bool) {
 			m.app.Logger.Warn("starboard post", slog.Any("err", err), slog.String("guild", guildID.String()))
 			return
 		}
-		_, _ = m.app.DB.ExecContext(ctx,
+		if _, err := m.app.DB.ExecContext(ctx,
 			`INSERT INTO starboard_posts (guild_id, source_channel_id, source_message_id, starboard_message_id, stars) VALUES (?, ?, ?, ?, ?)`,
-			int64(guildID), int64(channelID), int64(messageID), int64(post.ID), stars)
+			int64(guildID), int64(channelID), int64(messageID), int64(post.ID), stars); err != nil {
+			// A post the bot doesn't remember would be posted again with every new star.
+			m.app.Logger.Error("save starboard post", slog.Any("err", err), slog.String("guild", guildID.String()))
+			_ = m.app.Client.Rest.DeleteMessage(cfg.StarboardChannel, post.ID)
+		}
 	}
 }
 

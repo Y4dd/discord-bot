@@ -994,6 +994,29 @@ func (w *world) without(call string, do func() string) string {
 	return answer
 }
 
+// full runs do while the database refuses these writes ("INSERT ON jobs"), as it does on a full disk.
+func (w *world) full(do func(), writes ...string) {
+	w.t.Helper()
+	exec := func(query string) {
+		if _, err := w.app.DB.Exec(query); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	for i, write := range writes {
+		exec(fmt.Sprintf(`CREATE TRIGGER full_%d BEFORE %s BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`, i, write))
+	}
+	w.mu.Lock()
+	earlier := w.logs
+	w.mu.Unlock()
+	do()
+	w.mu.Lock()
+	w.logs = earlier // the failures are expected
+	w.mu.Unlock()
+	for i := range writes {
+		exec(fmt.Sprintf(`DROP TRIGGER full_%d`, i))
+	}
+}
+
 // submit fills in the form that is open.
 func (w *world) submit(who *person, values obj) error {
 	w.t.Helper()

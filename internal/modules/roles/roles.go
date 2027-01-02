@@ -312,6 +312,8 @@ func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.Comman
 		return fmt.Errorf("post panel: %w", err)
 	}
 	if _, err := m.app.DB.ExecContext(e.Ctx, `UPDATE role_panels SET message_id = ? WHERE id = ?`, int64(msg.ID), p.ID); err != nil {
+		_ = e.Client().Rest.DeleteMessage(p.ChannelID, msg.ID)
+		_, _ = m.app.DB.ExecContext(e.Ctx, `DELETE FROM role_panels WHERE id = ?`, p.ID)
 		return err
 	}
 	return e.CreateMessage(app.Success("Created role panel **#%d**. Add roles with `/rolepanel add`.", p.ID))
