@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -179,11 +180,12 @@ func TestBrokenStreamResumes(t *testing.T) {
 			m := New(&app.App{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 			m.UseSilentAudio()
 			next := make(chan struct{})
+			var once sync.Once // it is opened again if it is needed before loading it ahead is done
 			var seeks []time.Duration
 			m.openStream = func(_ context.Context, source string, seek time.Duration, _ int) (*audioStream, error) {
 				s := &audioStream{cancel: func() {}, frames: make(chan []byte, 2000)}
 				if source == "next" {
-					close(next)
+					once.Do(func() { close(next) })
 					return s, nil
 				}
 				for range c.frames[len(seeks)] {
