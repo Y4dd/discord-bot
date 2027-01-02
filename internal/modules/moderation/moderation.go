@@ -197,17 +197,23 @@ func caseEmbed(c *Case) discord.Embed {
 	return discord.Embed{Title: title, Color: actionColors[c.Action], Fields: fields, Timestamp: &c.CreatedAt}
 }
 
-// notify DMs the target about an action. Best effort: users may have DMs closed.
-func (m *Module) notify(userID snowflake.ID, guildID snowflake.ID, text string) {
+// notify DMs the target about an action. Best effort: users may have DMs closed. A kick or ban is announced before it
+// happens, because the bot can't reach them afterwards, so takeBack deletes the message if it then fails.
+func (m *Module) notify(userID snowflake.ID, guildID snowflake.ID, text string) (takeBack func()) {
 	guildName := "a server"
 	if g, ok := m.app.Client.Caches.Guild(guildID); ok {
 		guildName = "**" + g.Name + "**"
 	}
 	ch, err := m.app.Client.Rest.CreateDMChannel(userID)
 	if err != nil {
-		return
+		return func() {}
 	}
-	_, _ = m.app.Client.Rest.CreateMessage(ch.ID(), discord.MessageCreate{Content: fmt.Sprintf("You have been %s in %s.", text, guildName)})
+	msg, err := m.app.Client.Rest.CreateMessage(ch.ID(), discord.MessageCreate{Content: fmt.Sprintf("You have been %s in %s.", text, guildName)})
+	return func() {
+		if err == nil {
+			_ = m.app.Client.Rest.DeleteMessage(ch.ID(), msg.ID)
+		}
+	}
 }
 
 // respondCase confirms an action to the moderator only; the public record is the mod log. The answer must have been
@@ -304,8 +310,9 @@ func (m *Module) escalate(ctx context.Context, guildID snowflake.ID, perms *disc
 		if err := botNeeds(perms, discord.PermissionBanMembers); err != nil {
 			return "", app.Errorf("Escalation ban failed: %s", err)
 		}
-		m.notify(target.User.ID, guildID, "banned: "+autoReason)
+		takeBack := m.notify(target.User.ID, guildID, "banned: "+autoReason)
 		if err := m.app.Client.Rest.AddBan(guildID, target.User.ID, 0, rest.WithReason(autoReason)); err != nil {
+			takeBack()
 			return "", app.Errorf("Escalation ban failed: %s", app.Explain(err).Message)
 		}
 		// This ban is permanent: an older temporary ban must not end it.
@@ -420,8 +427,9 @@ func (m *Module) kick(d discord.SlashCommandInteractionData, e *handler.CommandE
 	if err := e.DeferCreateMessage(true); err != nil {
 		return err
 	}
-	m.notify(target.User.ID, guildID, "kicked: "+r)
+	takeBack := m.notify(target.User.ID, guildID, "kicked: "+r)
 	if err := e.Client().Rest.RemoveMember(guildID, target.User.ID, rest.WithReason(r)); err != nil {
+		takeBack()
 		return fmt.Errorf("kick: %w", err)
 	}
 	c := &Case{GuildID: guildID, Action: ActionKick, TargetID: target.User.ID, ModeratorID: e.User().ID, Reason: r}
@@ -457,11 +465,13 @@ func (m *Module) ban(d discord.SlashCommandInteractionData, e *handler.CommandEv
 	if err := e.DeferCreateMessage(true); err != nil {
 		return err
 	}
+	takeBack := func() {}
 	if member != nil {
-		m.notify(user.ID, guildID, verb+": "+r)
+		takeBack = m.notify(user.ID, guildID, verb+": "+r)
 	}
 	deleteFor := time.Duration(d.Int("delete_messages")) * time.Second
 	if err := e.Client().Rest.AddBan(guildID, user.ID, deleteFor, rest.WithReason(r)); err != nil {
+		takeBack()
 		return fmt.Errorf("ban: %w", err)
 	}
 	summary := fmt.Sprintf("🔨 %s %s.", capitalize(verb), user.Mention())
