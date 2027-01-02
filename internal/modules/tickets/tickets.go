@@ -168,7 +168,10 @@ func (m *Module) open(_ discord.ButtonInteractionData, e *handler.ComponentEvent
 		return err
 	}
 	id, _ := res.LastInsertId()
-	_ = e.Client().Rest.AddThreadMember(thread.ID(), user.ID)
+	addErr := e.Client().Rest.AddThreadMember(thread.ID(), user.ID)
+	if addErr != nil {
+		m.app.Logger.Warn("add member to their ticket", slog.Any("err", addErr), slog.String("guild", guildID.String()), slog.Int64("ticket", id))
+	}
 	// Mentioning the support role in a private thread adds its members.
 	if _, err := e.Client().Rest.CreateMessage(thread.ID(), discord.MessageCreate{
 		Content: fmt.Sprintf("%s %s", user.Mention(), discord.RoleMention(cfg.TicketSupportRole)),
@@ -188,6 +191,9 @@ func (m *Module) open(_ discord.ButtonInteractionData, e *handler.ComponentEvent
 		return fmt.Errorf("post ticket intro: %w", err)
 	}
 	msg := "🎫 Your ticket is open: " + discord.ChannelMention(thread.ID())
+	if addErr != nil { // the mention above may still have added them
+		msg += fmt.Sprintf("\nIf you can't see it, ask a moderator to add you to ticket #%d. I may need the **Manage Threads** permission.", id)
+	}
 	_, err = e.UpdateInteractionResponse(discord.MessageUpdate{Content: &msg})
 	return err
 }

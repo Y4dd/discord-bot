@@ -114,6 +114,7 @@ type world struct {
 	noUnban   bool          // the bot may not lift bans
 	noArchive bool          // threads can't be archived because Discord has problems
 	noRoles   bool          // roles can't be given because Discord has problems
+	forbid    string        // requests containing this are refused
 	noHistory bool          // old messages can't be read because Discord has problems
 	holdEdits chan struct{} // while set, edits of messages wait for it to close, as when there are too many
 	roster    []obj         // the server's member list
@@ -339,7 +340,9 @@ func (w *world) RoundTrip(r *http.Request) (*http.Response, error) {
 	defer w.mu.Unlock()
 	w.calls = append(w.calls, r.Method+" "+path)
 	status, reply := 400, any(obj{"code": 50035, "message": "Invalid Form Body"})
-	if !refusesEmoji(body) {
+	if w.forbid != "" && strings.Contains(r.Method+" "+path, w.forbid) {
+		status, reply = 403, obj{"code": 50013, "message": "Missing Permissions"}
+	} else if !refusesEmoji(body) {
 		status, reply = w.serve(r, strings.Split(path, "/"), body, files)
 	}
 	res := &http.Response{StatusCode: status, Status: http.StatusText(status), Request: r, Header: http.Header{"Content-Type": {"application/json"}}, Body: http.NoBody}
@@ -965,6 +968,23 @@ func (w *world) clickOK(who *person, label string, values ...string) string {
 		w.t.Errorf("button %q: %v", label, err)
 	}
 	return w.answer()
+}
+
+// without runs do while Discord refuses requests containing call, which the bot has to log.
+func (w *world) without(call string, do func() string) string {
+	w.t.Helper()
+	set := func(call string, logs []string) (before []string) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		before, w.forbid, w.logs = w.logs, call, logs
+		return before
+	}
+	earlier := set(call, nil)
+	answer := do()
+	if len(set("", earlier)) == 0 {
+		w.t.Errorf("nothing logged when %q failed", call)
+	}
+	return answer
 }
 
 // submit fills in the form that is open.

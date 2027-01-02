@@ -467,12 +467,19 @@ func (m *Module) toggle(_ discord.ButtonInteractionData, e *handler.ComponentEve
 	if err := e.Client().Rest.AddMemberRole(guildID, userID, roleID, reason); err != nil {
 		return roleError(err)
 	}
+	var kept []string
 	if p.Exclusive {
 		for _, o := range p.Options {
 			if o.RoleID != roleID && slices.Contains(e.Member().RoleIDs, o.RoleID) {
-				_ = e.Client().Rest.RemoveMemberRole(guildID, userID, o.RoleID, reason)
+				if err := e.Client().Rest.RemoveMemberRole(guildID, userID, o.RoleID, reason); err != nil && !app.IsNotFound(err) {
+					m.app.Logger.Warn("remove the other role of a panel", slog.Any("err", err), slog.String("guild", guildID.String()), slog.Int64("panel", p.ID))
+					kept = append(kept, discord.RoleMention(o.RoleID))
+				}
 			}
 		}
+	}
+	if len(kept) > 0 {
+		return answer(e, "Gave you %s, but I couldn't take away %s. Please tell a moderator.", discord.RoleMention(roleID), strings.Join(kept, ", "))
 	}
 	return answer(e, "Gave you %s.", discord.RoleMention(roleID))
 }
