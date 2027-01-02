@@ -267,6 +267,11 @@ func TestSettings(t *testing.T) {
 		t.Errorf("an empty timeout length became %v, want the 60 that is shown", v)
 	}
 
+	c.want(200, "PATCH", guild+"/settings", `{"automod_spam":true}`)
+	if v := get()["automod_spam"]; v != true {
+		t.Errorf("automod_spam is %v", v)
+	}
+
 	before := jsonString(get())
 	for _, bad := range []string{
 		`{"timezone":"Mars/Olympus"}`, `{"nope":1}`, `{"warn_timeout_at":9}`, `{"starboard_threshold":101}`,

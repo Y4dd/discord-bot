@@ -150,6 +150,12 @@ func (s *Server) validateSettings(guildID snowflake.ID, member discord.Member, o
 		}
 	}
 
+	if cfg.AutomodSpam && !old.AutomodSpam || cfg.AutomodInvites && !old.AutomodInvites {
+		if err := app.CheckCanRemove(s.app.Client, guildID); err != nil {
+			return err
+		}
+	}
+
 	for _, c := range [][2]snowflake.ID{
 		{old.ModLogChannel, cfg.ModLogChannel}, {old.MemberLogChannel, cfg.MemberLogChannel}, {old.WelcomeChannel, cfg.WelcomeChannel}, {old.StarboardChannel, cfg.StarboardChannel},
 		{old.LevelUpChannel, cfg.LevelUpChannel}, {old.TicketLogChannel, cfg.TicketLogChannel}, {old.BirthdayChannel, cfg.BirthdayChannel},

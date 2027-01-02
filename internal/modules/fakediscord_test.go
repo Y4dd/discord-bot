@@ -110,6 +110,7 @@ type world struct {
 	botLacks  discord.Permissions
 	down      bool          // messages can't be posted because Discord has problems
 	noPost    bool          // the bot may not post messages
+	noDelete  bool          // the bot may not delete messages
 	noUnban   bool          // the bot may not lift bans
 	noArchive bool          // threads can't be archived because Discord has problems
 	noRoles   bool          // roles can't be given because Discord has problems
@@ -391,6 +392,16 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 			}
 		}
 		return 200, out
+	case "GET invites 2":
+		switch p[1] {
+		case "ours", "ours2", "ours3", "ours4":
+			return 200, obj{"code": p[1], "guild": obj{"id": guildID, "name": "Test"}}
+		case "theirs":
+			return 200, obj{"code": p[1], "guild": obj{"id": guildID + 1, "name": "Elsewhere"}}
+		case "broken":
+			return 503, nil
+		}
+		return missing(10006)
 	case "POST channels messages 4": // bulk-delete
 		ids := body["messages"].([]any)
 		if len(ids) < 2 || len(ids) > 100 {
@@ -399,6 +410,9 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		w.messages = slices.DeleteFunc(w.messages, func(m obj) bool { return slices.Contains(ids, any(fmt.Sprint(m["id"]))) })
 		return 204, nil
 	case "GET channels messages 4", "PATCH channels messages 4", "DELETE channels messages 4":
+		if w.noDelete && r.Method == "DELETE" {
+			return 403, obj{"code": 50013, "message": "Missing Permissions"}
+		}
 		i := slices.IndexFunc(w.messages, func(m obj) bool { return m["channel_id"] == id(1) && m["id"] == id(3) })
 		if i < 0 {
 			return missing(10008)
