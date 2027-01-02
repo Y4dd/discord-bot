@@ -107,15 +107,32 @@ func (m *Module) Listeners() []bot.EventListener {
 // onReady ends every session: a new gateway connection drops the voice connections of the previous one, and
 // Discord sends no voice state for that, so the players would stay around in silence.
 func (m *Module) onReady(*events.Ready) {
+	m.endAll("⏹️ I lost my connection to Discord, so the music stopped. Use `/play` to start again.")
+}
+
+// Shutdown ends every session before the bot exits, so no now-playing message with dead buttons stays behind.
+func (m *Module) Shutdown(ctx context.Context) {
+	done := make(chan struct{})
+	wg := m.endAll("⏹️ I'm restarting, so the music stopped. Use `/play` in a minute to start again.")
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+func (m *Module) endAll(why string) *sync.WaitGroup {
 	m.mu.Lock()
 	players := slices.Collect(maps.Values(m.players))
 	m.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, p := range players {
-		go func() {
+		wg.Go(func() {
 			m.destroy(p.guildID)
-			p.say("⏹️ I lost my connection to Discord, so the music stopped. Use `/play` to start again.")
-		}()
+			p.say("%s", why)
+		})
 	}
+	return &wg
 }
 
 // ---- player management ----

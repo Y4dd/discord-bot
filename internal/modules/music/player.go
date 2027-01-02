@@ -61,7 +61,8 @@ type Player struct {
 	frames      int64
 	offset      time.Duration
 	npMessage   snowflake.ID
-	lastAction  string // shown on the now-playing message instead of posting a chat line
+	npChannel   snowflake.ID // textChannel can change while the message is up
+	lastAction  string       // shown on the now-playing message instead of posting a chat line
 	idleTimer   *time.Timer
 	aloneTimer  *time.Timer
 	destroyed   bool
@@ -358,7 +359,7 @@ func (p *Player) Note(action string) {
 
 func (p *Player) refreshNowPlaying() {
 	p.mu.Lock()
-	id, ch := p.npMessage, p.textChannel
+	id, ch := p.npMessage, p.npChannel
 	p.mu.Unlock()
 	if id == 0 {
 		return
@@ -476,13 +477,19 @@ func (p *Player) postNowPlaying(t *Track) {
 		return
 	}
 	p.mu.Lock()
-	p.npMessage = msg.ID
+	stale := p.destroyed || p.current != t || p.npMessage != 0 // skipped, stopped or posted again meanwhile
+	if !stale {
+		p.npMessage, p.npChannel = msg.ID, ch
+	}
 	p.mu.Unlock()
+	if stale {
+		_ = p.m.app.Client.Rest.DeleteMessage(ch, msg.ID)
+	}
 }
 
 func (p *Player) clearNowPlaying() {
 	p.mu.Lock()
-	id, ch := p.npMessage, p.textChannel
+	id, ch := p.npMessage, p.npChannel
 	p.npMessage = 0
 	p.mu.Unlock()
 	if id != 0 {
