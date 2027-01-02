@@ -72,6 +72,11 @@ func (st *Store) Create(ctx context.Context, s *Series) error {
 	return nil
 }
 
+func (st *Store) Delete(ctx context.Context, id int64) error {
+	_, err := st.db.ExecContext(ctx, `DELETE FROM event_series WHERE id = ?`, id)
+	return err
+}
+
 func (st *Store) Save(ctx context.Context, s *Series) error {
 	_, err := st.db.ExecContext(ctx,
 		`UPDATE event_series SET name = ?, description = ?, channel_id = ?, location = ?, duration_s = ?, rrule = ?, dtstart = ?, next_start = ?, slot = ?,

@@ -295,17 +295,18 @@ func (m *Module) announce(ctx context.Context, guildID snowflake.ID, cfg guildcf
 	for i, u := range present {
 		mentions[i] = discord.UserMention(u)
 		if cfg.BirthdayRole != 0 {
+			// Scheduled before the role is given, or it could stay forever.
+			if _, err := m.app.Scheduler.Schedule(ctx, jobUnrole, time.Now().Add(24*time.Hour),
+				map[string]snowflake.ID{"guild_id": guildID, "user_id": u, "role_id": cfg.BirthdayRole},
+				scheduler.ScheduleOpts{GuildID: guildID, Key: fmt.Sprintf("birthday-role:%d:%d", guildID, u)}); err != nil {
+				return err
+			}
 			err := m.app.Client.Rest.AddMemberRole(guildID, u, cfg.BirthdayRole, rest.WithReason("Birthday"))
 			if app.IsNotFound(err) || app.IsForbidden(err) { // trying again won't help, so congratulate them without it
 				m.app.Logger.Warn("birthday role", slog.Any("err", err), slog.String("guild", guildID.String()))
 				continue
 			}
 			if err != nil {
-				return err
-			}
-			if _, err := m.app.Scheduler.Schedule(ctx, jobUnrole, time.Now().Add(24*time.Hour),
-				map[string]snowflake.ID{"guild_id": guildID, "user_id": u, "role_id": cfg.BirthdayRole},
-				scheduler.ScheduleOpts{GuildID: guildID, Key: fmt.Sprintf("birthday-role:%d:%d", guildID, u)}); err != nil {
 				return err
 			}
 		}

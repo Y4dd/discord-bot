@@ -207,18 +207,27 @@ func (m *Module) start(d discord.SlashCommandInteractionData, e *handler.Command
 		return err
 	}
 	g.ID, _ = res.LastInsertId()
+	key := fmt.Sprintf("giveaway:%d", g.ID)
+	undo := func() {
+		_, _ = m.app.Scheduler.CancelKey(e.Ctx, key)
+		_, _ = m.app.DB.ExecContext(e.Ctx, `DELETE FROM giveaways WHERE id = ?`, g.ID)
+	}
+	// Before posting it, or a giveaway that never ends could be left behind.
+	if _, err := m.app.Scheduler.Schedule(e.Ctx, jobEnd, g.EndsAt, map[string]int64{"id": g.ID},
+		scheduler.ScheduleOpts{GuildID: g.GuildID, Key: key}); err != nil {
+		undo()
+		return err
+	}
 	msg, err := e.Client().Rest.CreateMessage(g.ChannelID, discord.MessageCreate{
 		Embeds: []discord.Embed{g.embed(0)}, Components: g.components(), AllowedMentions: &discord.AllowedMentions{},
 	})
 	if err != nil {
-		_, _ = m.app.DB.ExecContext(e.Ctx, `DELETE FROM giveaways WHERE id = ?`, g.ID)
+		undo()
 		return fmt.Errorf("post giveaway: %w", err)
 	}
 	if _, err := m.app.DB.ExecContext(e.Ctx, `UPDATE giveaways SET message_id = ? WHERE id = ?`, int64(msg.ID), g.ID); err != nil {
-		return err
-	}
-	if _, err := m.app.Scheduler.Schedule(e.Ctx, jobEnd, g.EndsAt, map[string]int64{"id": g.ID},
-		scheduler.ScheduleOpts{GuildID: g.GuildID, Key: fmt.Sprintf("giveaway:%d", g.ID)}); err != nil {
+		_ = e.Client().Rest.DeleteMessage(g.ChannelID, msg.ID)
+		undo()
 		return err
 	}
 	return e.CreateMessage(app.Success("Giveaway **#%d** started.", g.ID))
