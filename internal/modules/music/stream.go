@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -54,6 +55,7 @@ func (m *Module) startStream(parent context.Context, source string, seek time.Du
 	ytdlp := ytdlpCommand(ctx, m.app.Config.YtDlpPath,
 		"-f", "bestaudio/best", "--no-playlist",
 		"--playlist-items", "1", // a link to a list, say an album on an artist's page, would play as one endless song
+		"--retry-sleep", "1", // without a pause all 10 tries fail within a second, and that part of the song is left out
 		"--no-warnings", "--quiet", "--no-part", "-o", "-", "--", source)
 	var ytdlpErr bytes.Buffer
 	ytdlp.Stderr = &ytdlpErr
@@ -145,6 +147,25 @@ func (s *audioStream) Close() {
 		for range s.frames {
 		}
 	}()
+}
+
+// ytdlpPrefix is what yt-dlp puts before a reason, such as "ERROR: [youtube] dQw4w9WgXcQ: ".
+var ytdlpPrefix = regexp.MustCompile(`^(yt-dlp: )?ERROR: (\[[^]]+\] )?([^\s:]+: )?`)
+
+// plainReason makes a yt-dlp error fit to show to members.
+func plainReason(s string) string {
+	switch {
+	case strings.Contains(s, "not a bot"):
+		return "YouTube is refusing my connection right now. Try again later"
+	case strings.Contains(s, "--cookies"): // private, or for adults only, say
+		return "that's only available to people who are signed in there"
+	case strings.Contains(s, "HTTP Error 404"):
+		return "there's nothing at that link"
+	}
+	s = ytdlpPrefix.ReplaceAllString(s, "")
+	s, _, _ = strings.Cut(s, "; please report this")
+	s, _, _ = strings.Cut(s, " (caused by")
+	return s
 }
 
 func lastLine(s string) string {

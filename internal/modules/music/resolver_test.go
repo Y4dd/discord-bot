@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zmb3/spotify/v2"
 )
@@ -118,5 +119,36 @@ func TestSpotifyPlaylistNotShared(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%d: %v, want %q", c.status, err, c.want)
 		}
+	}
+}
+
+// The texts are what yt-dlp really says.
+func TestPlainReason(t *testing.T) {
+	for in, want := range map[string]string{
+		"ERROR: [youtube] aaaaaaaaaaa: This video is unavailable":                                           "This video is unavailable",
+		"yt-dlp: ERROR: [twitch:stream] monstercat: The channel is not currently live":                      "The channel is not currently live",
+		"ERROR: [youtube] x: Sign in to confirm your age. Use --cookies-from-browser or --cookies":          "that's only available to people who are signed in there",
+		"ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies-from-browser":               "YouTube is refusing my connection right now. Try again later",
+		"ERROR: [Bandcamp] none: Unable to download webpage: HTTP Error 404: Not Found (caused by <…>":      "there's nothing at that link",
+		"ERROR: [youtube:tab] PLx: Unable to download API page: HTTP Error 400: Bad Request (caused by <…>": "Unable to download API page: HTTP Error 400: Bad Request",
+		"ERROR: [vimeo] 1: Got HTTP Error 403; please report this issue on  https://github.com/":            "Got HTTP Error 403",
+		"yt-dlp: ERROR: unable to download video data: HTTP Error 403: Forbidden":                           "unable to download video data: HTTP Error 403: Forbidden",
+		"no audio was produced": "no audio was produced",
+	} {
+		if got := plainReason(in); got != want {
+			t.Errorf("plainReason(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSlowLookup(t *testing.T) {
+	fake := filepath.Join(t.TempDir(), "yt-dlp")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexec sleep 10\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, _, err := (&Resolver{ytdlp: fake}).Resolve(ctx, "x", false, 1); err == nil || !strings.Contains(err.Error(), "took too long") {
+		t.Errorf("a slow lookup gives %v", err)
 	}
 }
