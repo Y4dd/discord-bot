@@ -12,16 +12,31 @@ var startLayouts = []string{
 	"2006-01-02 3:04pm",
 	"2006-01-02 3:04 pm",
 	"2006-01-02 3pm",
+	"2006-01-02 3 pm",
 	"2006/01/02 15:04",
 }
 
-// ParseDateTime parses a wall-clock date and time in loc, e.g. "2026-11-20 19:30" or "2026-11-20 7:30pm".
-func ParseDateTime(s string, loc *time.Location) (time.Time, error) {
+// ParseDateTime parses a wall-clock date and time in loc, e.g. "2026-11-20 19:30", "tomorrow 9am" or "19:30", which
+// is the next time it is half past seven.
+func ParseDateTime(s string, loc *time.Location, now time.Time) (time.Time, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
-	for _, layout := range startLayouts {
-		if t, err := time.ParseInLocation(layout, s, loc); err == nil {
-			return t, nil
+	now = now.In(loc)
+	on := func(days int, clock string) string {
+		return now.AddDate(0, 0, days).Format(time.DateOnly) + " " + strings.TrimPrefix(strings.TrimSpace(clock), "at ")
+	}
+	tries := []string{s, on(0, s), on(1, s)}
+	if clock, ok := strings.CutPrefix(s, "today "); ok {
+		tries = []string{on(0, clock)}
+	} else if clock, ok := strings.CutPrefix(s, "tomorrow "); ok {
+		tries = []string{on(1, clock)}
+	}
+	for i, try := range tries {
+		for _, layout := range startLayouts {
+			t, err := time.ParseInLocation(layout, try, loc)
+			if err == nil && (i != 1 || t.After(now)) { // 1: a time without a day that has passed today
+				return t, nil
+			}
 		}
 	}
-	return time.Time{}, fmt.Errorf("couldn't parse %q: use YYYY-MM-DD HH:MM (24h), e.g. 2026-11-20 19:30", s)
+	return time.Time{}, fmt.Errorf("couldn't parse %q: use YYYY-MM-DD HH:MM (24h), e.g. 2026-11-20 19:30, or a time like 19:30 or tomorrow 9am", s)
 }

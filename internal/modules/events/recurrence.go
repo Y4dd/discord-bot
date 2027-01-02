@@ -127,4 +127,6 @@ func describeNthWeekday(code string) string {
 }
 
 // ParseStart parses a wall-clock start time in loc.
-func ParseStart(s string, loc *time.Location) (time.Time, error) { return app.ParseDateTime(s, loc) }
+func ParseStart(s string, loc *time.Location) (time.Time, error) {
+	return app.ParseDateTime(s, loc, time.Now())
+}

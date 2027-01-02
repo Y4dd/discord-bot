@@ -69,15 +69,13 @@ func ParseDuration(s string) (time.Duration, error) {
 
 // FormatDuration renders a duration compactly, e.g. "1d 2h 5m".
 func FormatDuration(d time.Duration) string {
-	if d < time.Minute {
-		return fmt.Sprintf("%ds", int(d.Seconds()))
-	}
-	d = d.Round(time.Minute)
+	d = d.Round(time.Second)
 	days := d / (24 * time.Hour)
 	d -= days * 24 * time.Hour
 	hours := d / time.Hour
 	d -= hours * time.Hour
 	mins := d / time.Minute
+	secs := (d - mins*time.Minute) / time.Second
 	var parts []string
 	if days > 0 {
 		parts = append(parts, fmt.Sprintf("%dd", days))
@@ -87,6 +85,9 @@ func FormatDuration(d time.Duration) string {
 	}
 	if mins > 0 {
 		parts = append(parts, fmt.Sprintf("%dm", mins))
+	}
+	if secs > 0 || len(parts) == 0 {
+		parts = append(parts, fmt.Sprintf("%ds", secs))
 	}
 	return strings.Join(parts, " ")
 }

@@ -179,6 +179,7 @@ Start this early: the occurrence rollover takes a few minutes.
   occurrence, a one-off is gone from `/event list`.
 - [ ] 4.16c Stop the bot, move an event in Discord, start the bot → it starts at the new time.
 - [ ] 4.16d Take **Manage Events** from the bot until a repeating event ends → "I couldn't create the next …" in its channel. Give it back → after the next retry (at most about 2 hours later) or a restart, the next occurrence exists.
+- [ ] 4.16d2 `/event edit event:<one next week> start:20:30` → it keeps its day and moves to 20:30.
 - [ ] 4.16e `/event edit event:<daily> reminder_channel:#levels` → the embed names that channel, and the next reminder is posted there.
   Delete the channel before another reminder → you get a DM that says how to pick a new one.
 - [ ] 4.16f `/event edit ping_role:@everyone` as the member with Manage Events but without Mention Everyone → refused. As the owner → the reminder pings everyone. `no_ping:True` → it stops.
@@ -323,6 +324,7 @@ Threshold is 2 from step 1.6.
 - [ ] 11.1 `/remind me when:1m text:stretch` → "I'll remind you in a minute", with an ID. After 1 minute → ping in the channel quoting the text.
 - [ ] 11.2 `/remind me when:<a date-time 2 minutes ahead in your local time> text:local` (no timezone option) → fires at that **local** time
   (uses your personal timezone, or the server's if you haven't set one).
+- [ ] 11.2a `/remind me when:tomorrow 9am` and `when:18:00` → the answer shows the right day in your own time.
 - [ ] 11.3 `/remind me when:2m text:dm dm:true` → a DM confirms it, and the reminder arrives in DMs. With DMs turned off for the server → refused.
 - [ ] 11.4 Create 2 reminders 10 minutes ahead. `/remind list` → both listed. `/remind cancel id:` → autocomplete shows them. Cancel one → gone from the list.
 - [ ] 11.5 The member can't see or cancel *your* reminders (their `/remind list` is empty).
