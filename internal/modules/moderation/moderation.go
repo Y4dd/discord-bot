@@ -129,9 +129,6 @@ func (m *Module) Listeners() []bot.EventListener {
 	})}
 }
 
-// Start tries again to end temporary bans that couldn't be lifted, or they would last forever.
-func (m *Module) Start() error { return m.app.Scheduler.RetryFailed(context.Background(), jobUnban) }
-
 // ---- helpers ----
 
 func reason(d discord.SlashCommandInteractionData) string {

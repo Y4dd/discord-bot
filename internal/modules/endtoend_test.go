@@ -183,12 +183,8 @@ func testModeration(w *world) {
 		w.mu.Lock()
 		w.noUnban, w.logs = false, nil // the scheduler's warning is expected
 		w.mu.Unlock()
-		for _, m := range w.mods {
-			if mm, ok := m.(*moderation.Module); ok {
-				if err := mm.Start(); err != nil {
-					w.t.Error(err)
-				}
-			}
+		if err := w.app.Scheduler.Recover(w.t.Context()); err != nil {
+			w.t.Error(err)
 		}
 		w.app.Scheduler.RunDue(w.t.Context())
 		if w.banned[member.id] != permanent {
