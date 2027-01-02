@@ -120,9 +120,15 @@ func (s *Scheduler) Cancel(ctx context.Context, id int64) error {
 	return err
 }
 
-// CancelKey removes the pending job with the given key, if any. Returns whether a job was removed.
+// RetryFailed gives jobs of a type that were given up on another round of attempts, unless a newer job has their key.
+func (s *Scheduler) RetryFailed(ctx context.Context, jobType string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE OR IGNORE jobs SET status = 'pending', attempts = 0 WHERE type = ? AND status = 'failed'`, jobType)
+	return err
+}
+
+// CancelKey removes the job with the given key, if any, unless it is running. Returns whether a job was removed.
 func (s *Scheduler) CancelKey(ctx context.Context, key string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE key = ? AND status = 'pending'`, key)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE key = ? AND status != 'running'`, key)
 	if err != nil {
 		return false, err
 	}

@@ -124,6 +124,17 @@ func (s *CaseStore) List(ctx context.Context, guildID snowflake.ID, f CaseFilter
 	return cases, total, err
 }
 
+// LastBan returns the latest ban, temporary ban or unban of a user, or "" if there is none.
+func (s *CaseStore) LastBan(ctx context.Context, guildID, targetID snowflake.ID) (Action, error) {
+	var a Action
+	err := s.db.QueryRowContext(ctx, `SELECT action FROM mod_cases WHERE guild_id = ? AND target_id = ? AND action IN (?, ?, ?)
+		ORDER BY case_no DESC LIMIT 1`, int64(guildID), int64(targetID), ActionBan, ActionTempBan, ActionUnban).Scan(&a)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return a, err
+}
+
 func (s *CaseStore) ActiveWarnings(ctx context.Context, guildID, targetID snowflake.ID) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx,

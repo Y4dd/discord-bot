@@ -109,6 +109,8 @@ except `/lock` and `/unlock`, which announce themselves on purpose.
 - [ ] 2.20 Post ~5 messages from each account in `#general`. `/purge amount:20 user:@member` → only the member's messages are deleted.
 - [ ] 2.21 `/purge amount:3` → the last 3 messages are deleted.
 - [ ] 2.22 `/slowmode interval:10s` → member is limited to one message every 10s. `/slowmode interval:off` → disabled.
+- [ ] 2.22a Take **Ban Members** from the bot before a temporary ban ends → a notice in the mod log. Give it back and restart → they are unbanned.
+- [ ] 2.22b Ban someone for 2 minutes, unban them in Server Settings → Bans, ban them again there → they stay banned.
 - [ ] 2.23 `/lock reason:test` → member can't send in that channel, you still can. `/unlock` → member can send again.
 - [ ] 2.23a In a read-only channel (@everyone can't send): `/lock`, then `/unlock` → it is still read-only.
   Any permissions the channel already had for @everyone are unchanged.

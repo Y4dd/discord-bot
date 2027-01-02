@@ -14,6 +14,7 @@ import (
 
 	"github.com/Y4dd/jester/internal/guildcfg"
 	botevents "github.com/Y4dd/jester/internal/modules/events"
+	"github.com/Y4dd/jester/internal/modules/moderation"
 	"github.com/Y4dd/jester/internal/modules/music"
 )
 
@@ -160,6 +161,52 @@ func testModeration(w *world) {
 		w.t.Error("the temporary ban never ended")
 	}
 	w.posted(modLog, "Temporary ban expired")
+
+	// The bot can't lift a temporary ban until long after the scheduler gave up. It does so after a restart,
+	// but not if they have been banned for good in the meantime.
+	for _, permanent := range []bool{false, true} {
+		w.ok(owner, "/ban", obj{"user": member, "duration": "2m"})
+		w.mu.Lock()
+		w.noUnban = true
+		w.mu.Unlock()
+		w.due("moderation.unban")
+		w.posted(modLog, "Temporary ban not lifted")
+		if permanent { // recorded without cancelling the job, as older versions could leave it
+			if err := moderation.NewCaseStore(w.app.DB).Create(w.t.Context(), &moderation.Case{GuildID: guildID, Action: moderation.ActionBan,
+				TargetID: member.id, ModeratorID: owner.id}); err != nil {
+				w.t.Fatal(err)
+			}
+		}
+		if _, err := w.app.DB.Exec(`UPDATE jobs SET status = 'failed', run_at = 0 WHERE type = 'moderation.unban'`); err != nil {
+			w.t.Fatal(err)
+		}
+		w.mu.Lock()
+		w.noUnban, w.logs = false, nil // the scheduler's warning is expected
+		w.mu.Unlock()
+		for _, m := range w.mods {
+			if mm, ok := m.(*moderation.Module); ok {
+				if err := mm.Start(); err != nil {
+					w.t.Error(err)
+				}
+			}
+		}
+		w.app.Scheduler.RunDue(w.t.Context())
+		if w.banned[member.id] != permanent {
+			w.t.Errorf("still banned after a restart: %v, want %v", w.banned[member.id], permanent)
+		}
+	}
+	w.ok(owner, "/unban", obj{"user_id": member.id.String()})
+
+	// Unbanned and banned again by hand in Discord: the old temporary ban's timer doesn't end the new ban.
+	w.ok(owner, "/ban", obj{"user": member, "duration": "2m"})
+	w.client.EventManager.DispatchEvent(&events.GuildUnban{User: discord.User{ID: member.id},
+		GenericGuild: &events.GenericGuild{GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID}})
+	w.eventually("the unban timer to be cancelled", func() bool {
+		var n int
+		err := w.app.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE type = 'moderation.unban'`).Scan(&n)
+		return err == nil && n == 0
+	})
+	w.ok(owner, "/unban", obj{"user_id": member.id.String()})
 	w.ok(owner, "/ban", obj{"user": gone})
 	w.ok(owner, "/unban", obj{"user_id": gone.id.String()})
 	w.refused(w.run(owner, general, "/unban", obj{"user_id": gone.id.String()}), "isn't banned")
