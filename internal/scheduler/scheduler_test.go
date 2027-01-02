@@ -173,3 +173,30 @@ func TestRecoversRunningJobsOnStart(t *testing.T) {
 		t.Fatal("stuck running job was not recovered")
 	}
 }
+
+// A giveaway saves its winners before it announces them, so stopping in between would lose the announcement.
+func TestShutdownLetsStartedJobsFinish(t *testing.T) {
+	s := newTestScheduler(t)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	var jobErr error
+	finished := false
+	s.Handle("x", func(jobCtx context.Context, _ Job) error {
+		stop()
+		time.Sleep(50 * time.Millisecond)
+		jobErr = jobCtx.Err()
+		finished = true
+		return jobErr
+	})
+	if _, err := s.Schedule(ctx, "x", time.Now(), nil, ScheduleOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	s.Run(ctx)
+	if !finished || jobErr != nil {
+		t.Fatalf("job finished = %v, its context: %v", finished, jobErr)
+	}
+	var left int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM jobs`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d jobs left to repeat, %v", left, err)
+	}
+}

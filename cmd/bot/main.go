@@ -153,7 +153,8 @@ func run() error {
 			}
 		}
 	}
-	go a.Scheduler.Run(ctx)
+	jobsDone := make(chan struct{})
+	go func() { a.Scheduler.Run(ctx); close(jobsDone) }()
 	go db.RunBackups(ctx, conn, cfg.DBPath, logger)
 
 	if cfg.WebEnabled() {
@@ -167,12 +168,17 @@ func run() error {
 	logger.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	finishCtx, cancelFinish := context.WithTimeout(shutdownCtx, 5*time.Second) // leaves time to sign off from Discord
+	defer cancelFinish()
 	for _, m := range mods {
 		if mm, ok := m.(*music.Module); ok {
-			musicCtx, cancel := context.WithTimeout(shutdownCtx, 5*time.Second)
-			mm.Shutdown(musicCtx)
-			cancel()
+			mm.Shutdown(finishCtx)
 		}
+	}
+	select {
+	case <-jobsDone:
+	case <-finishCtx.Done():
+		logger.Warn("stopping before all scheduled jobs are done; they run again at the next start")
 	}
 	client.Close(shutdownCtx)
 	return nil

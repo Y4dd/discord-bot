@@ -155,7 +155,7 @@ func (s *Scheduler) Recover(ctx context.Context) error {
 	return err
 }
 
-// Run executes due jobs until ctx is cancelled.
+// Run executes due jobs until ctx is cancelled. It returns once the jobs it has started are done.
 func (s *Scheduler) Run(ctx context.Context) {
 	if err := s.Recover(ctx); err != nil {
 		s.logger.Error("recover jobs", slog.Any("err", err))
@@ -232,7 +232,8 @@ func (s *Scheduler) execute(ctx context.Context, job Job) {
 	if !ok {
 		err = errors.New("no handler registered")
 	} else {
-		jobCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		// Not cancelled at shutdown: a job stopped halfway can repeat a message after the restart, or never send it.
+		jobCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		err = safeCall(jobCtx, h, job)
 		cancel()
 	}
