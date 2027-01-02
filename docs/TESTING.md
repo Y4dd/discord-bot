@@ -218,6 +218,8 @@ Leave it open to everyone for the rest of this section so the member can help te
 - [ ] 5.22 `/stop` → bot leaves immediately and the queue is cleared.
 - [ ] 5.23 Right-click the bot → Disconnect while playing. A later `/play` works normally (rejoins),
   and is still playing 3 minutes later (the old session's timers don't end it).
+- [ ] 5.90 `/play` from one text channel, then from another, and skip a few times quickly → only one now-playing message is left.
+- [ ] 5.91 Restart the bot while music plays → "I'm restarting, so the music stopped", and the now-playing message is gone.
 
 ---
 

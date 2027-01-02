@@ -160,6 +160,13 @@ func run() error {
 	logger.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	for _, m := range mods {
+		if mm, ok := m.(*music.Module); ok {
+			musicCtx, cancel := context.WithTimeout(shutdownCtx, 5*time.Second)
+			mm.Shutdown(musicCtx)
+			cancel()
+		}
+	}
 	client.Close(shutdownCtx)
 	return nil
 }

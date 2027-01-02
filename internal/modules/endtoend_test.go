@@ -14,6 +14,7 @@ import (
 
 	"github.com/Y4dd/jester/internal/guildcfg"
 	botevents "github.com/Y4dd/jester/internal/modules/events"
+	"github.com/Y4dd/jester/internal/modules/music"
 )
 
 const basic = discord.PermissionViewChannel | discord.PermissionSendMessages | discord.PermissionReadMessageHistory
@@ -501,6 +502,18 @@ func testEventChanges(w *world) {
 	w.ok(owner, "/event cancel", obj{"event": 2, "scope": "series"})
 }
 
+// panels counts the now-playing messages in the channels music is used from.
+func (w *world) panels() (n int) {
+	for _, ch := range []snowflake.ID{general, system} {
+		for _, m := range w.inChannel(ch) {
+			if strings.Contains(string(encode(m["components"])), "/music/stop") {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 func testMusic(w *world) {
 	w.playing = true // until the end of testPlaylists
 	play := func(p *person, q string) error { return w.run(p, general, "/play", obj{"query": q}) }
@@ -547,6 +560,14 @@ func testMusic(w *world) {
 		w.clickOK(member, b)
 	}
 	w.says(w.clickOK(member, "/music-like"), "Liked songs")
+
+	// However fast tracks change, and wherever /play was used last, one now-playing message is left.
+	w.okIn(member, system, "/play", obj{"query": "from elsewhere"})
+	for range 6 {
+		w.ok(member, "/skip", nil)
+	}
+	time.Sleep(200 * time.Millisecond) // for the messages still being posted
+	w.eventually("one now-playing message", func() bool { return w.panels() == 1 })
 	w.ok(member, "/queue clear", nil)
 }
 
@@ -587,6 +608,17 @@ func testPlaylists(w *world) {
 	w.client.EventManager.DispatchEvent(&events.Ready{GenericEvent: events.NewGenericEvent(w.client, 0, 0)})
 	w.posted(general, "lost my connection")
 	w.refused(w.run(member, general, "/skip", nil), "Nothing is playing")
+	w.ok(member, "/play", obj{"query": "last one"})
+	for _, m := range w.mods {
+		if mm, ok := m.(*music.Module); ok {
+			mm.Shutdown(w.t.Context())
+		}
+	}
+	w.posted(general, "I'm restarting")
+	w.refused(w.run(member, general, "/skip", nil), "Nothing is playing")
+	if w.panels() != 0 {
+		w.t.Error("a now-playing message stayed behind")
+	}
 	w.playing = false
 }
 
