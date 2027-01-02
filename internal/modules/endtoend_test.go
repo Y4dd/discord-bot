@@ -1504,6 +1504,31 @@ func testGiveaways(w *world) {
 			break
 		}
 	}
+
+	// Nobody can enter or leave while the winners are being drawn. If the draw fails, they can again.
+	w.ok(owner, "/giveaway start", obj{"prize": "Scarf", "duration": "1h"})
+	w.clickOK(member, "/giveaway-enter/5")
+	if _, err := w.app.DB.Exec(`UPDATE giveaway_entries SET user_id = ? WHERE giveaway_id = 5`, int64(gone.id)); err != nil { // has to be looked up
+		w.t.Fatal(err)
+	}
+	during := 0
+	enter := func() {
+		during++
+		w.refused(w.click(member, "/giveaway-enter/5"), "has ended")
+	}
+	w.mu.Lock()
+	w.onLookup = enter
+	w.mu.Unlock()
+	w.without("/members/", func() string { w.due("giveaways.end"); return "" })
+	w.says(w.clickOK(member, "/giveaway-enter/5"), "You're entered")
+	w.says(w.clickOK(member, "/giveaway-enter/5"), "You left")
+	w.mu.Lock()
+	w.onLookup = enter
+	w.mu.Unlock()
+	w.due("giveaways.end")
+	if during != 2 {
+		w.t.Errorf("tried to enter during %d draws, want 2", during)
+	}
 }
 
 // Winners are told once Discord works again. After a reroll in the meantime, only the new ones are.

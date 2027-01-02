@@ -233,14 +233,20 @@ func (m *Module) enter(_ discord.ButtonInteractionData, e *handler.ComponentEven
 	if g == nil || g.Status != "running" || time.Now().After(g.EndsAt) {
 		return app.Errorf("This giveaway has ended.")
 	}
-	res, err := m.app.DB.ExecContext(e.Ctx, `INSERT INTO giveaway_entries (giveaway_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING`, g.ID, int64(e.User().ID))
+	// Checked again by the database: the draw may have started since.
+	const open = `EXISTS (SELECT 1 FROM giveaways WHERE id = ?1 AND status = 'running' AND ends_at > unixepoch())`
+	res, err := m.app.DB.ExecContext(e.Ctx, `INSERT INTO giveaway_entries (giveaway_id, user_id) SELECT ?1, ?2 WHERE `+open+` ON CONFLICT DO NOTHING`, g.ID, int64(e.User().ID))
 	if err != nil {
 		return err
 	}
 	msg := "🎉 You're entered! Good luck."
 	if n, _ := res.RowsAffected(); n == 0 {
-		if _, err := m.app.DB.ExecContext(e.Ctx, `DELETE FROM giveaway_entries WHERE giveaway_id = ? AND user_id = ?`, g.ID, int64(e.User().ID)); err != nil {
+		res, err := m.app.DB.ExecContext(e.Ctx, `DELETE FROM giveaway_entries WHERE giveaway_id = ?1 AND user_id = ?2 AND `+open, g.ID, int64(e.User().ID))
+		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return app.Errorf("This giveaway has ended.")
 		}
 		msg = "You left the giveaway."
 	}
@@ -289,8 +295,13 @@ func (m *Module) finish(ctx context.Context, guildID snowflake.ID, id int64) err
 	if err != nil || g == nil || g.Status != "running" {
 		return err
 	}
-	if g.WinnerIDs, err = m.draw(ctx, g, g.Winners); err != nil {
+	// Closed first: the draw can take a while, and who enters or leaves meanwhile would be told something untrue.
+	if _, err := m.app.DB.ExecContext(ctx, `UPDATE giveaways SET ends_at = MIN(ends_at, unixepoch()) WHERE id = ?`, g.ID); err != nil {
 		return err
+	}
+	if g.WinnerIDs, err = m.draw(ctx, g, g.Winners); err != nil {
+		_, dbErr := m.app.DB.ExecContext(context.WithoutCancel(ctx), `UPDATE giveaways SET ends_at = ? WHERE id = ?`, g.EndsAt.Unix(), g.ID)
+		return errors.Join(err, dbErr)
 	}
 	g.Status = "ended"
 	g.EndsAt = time.Now()
