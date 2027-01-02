@@ -1533,6 +1533,35 @@ func testGiveawayOutage(w *world) {
 	}
 	w.refused(w.run(owner, general, "/giveaway reroll", obj{"giveaway": sofa}), "Won by "+discord.UserMention(other.id))
 	noPost(false)
+
+	// If nobody is there to hear it, because the timer ended it, the host gets a DM.
+	toHost := func(prize string) bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return slices.ContainsFunc(w.messages, func(m obj) bool {
+			to := w.channels[m["channel_id"].(snowflake.ID)]["recipient"]
+			return to == owner.id && strings.Contains(text(m, "content"), prize) && strings.Contains(text(m, "content"), "Won by "+discord.UserMention(member.id))
+		})
+	}
+	for _, c := range []struct {
+		prize  string
+		outage bool // at first, so that the result is posted later
+	}{{"Rug", false}, {"Vase", true}} {
+		w.ok(owner, "/giveaway start", obj{"prize": c.prize, "duration": "1h"})
+		w.clickOK(member, "Enter")
+		if c.outage {
+			outage(true)
+			w.due("giveaways.end")
+			outage(false)
+			noPost(true)
+			w.due("giveaways.tell")
+		} else {
+			noPost(true)
+			w.due("giveaways.end")
+		}
+		w.eventually("a DM about the "+c.prize, func() bool { return toHost(c.prize) })
+		noPost(false)
+	}
 }
 
 func testReminders(w *world) {

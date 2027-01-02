@@ -109,7 +109,7 @@ type world struct {
 	noEvents  bool // the bot may not create events
 	botLacks  discord.Permissions
 	down      bool          // messages can't be posted because Discord has problems
-	noPost    bool          // the bot may not post messages
+	noPost    bool          // the bot may not post messages, except in DMs
 	noDelete  bool          // the bot may not delete messages
 	noUnban   bool          // the bot may not lift bans
 	noArchive bool          // threads can't be archived because Discord has problems
@@ -367,7 +367,7 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		if w.down {
 			return 503, nil
 		}
-		if w.noPost {
+		if w.noPost && w.channels[id(1)]["recipient"] == nil {
 			return 403, obj{"code": 50001, "message": "Missing Access"}
 		}
 		if to, ok := w.channels[id(1)]["recipient"].(snowflake.ID); ok && w.people[to] != nil && w.people[to].noDMs {

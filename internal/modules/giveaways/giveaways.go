@@ -257,7 +257,29 @@ func (m *Module) runEnd(ctx context.Context, job scheduler.Job) error {
 	if err := job.Decode(&p); err != nil {
 		return nil
 	}
-	return m.finish(ctx, job.GuildID, p.ID)
+	err := m.finish(ctx, job.GuildID, p.ID)
+	if result := (*app.UserError)(nil); errors.As(err, &result) { // drawn, but it couldn't be posted
+		return m.tellHost(ctx, p.ID, result)
+	}
+	return err
+}
+
+// tellHost sends a result that can't be posted to whoever started the giveaway, when no one is waiting for an answer.
+// Best effort: they may not accept DMs.
+func (m *Module) tellHost(ctx context.Context, id int64, result error) error {
+	g, err := m.load(ctx, id)
+	if err != nil || g == nil {
+		return err
+	}
+	dm, err := m.app.Client.Rest.CreateDMChannel(g.HostID)
+	if err == nil {
+		_, err = m.app.Client.Rest.CreateMessage(dm.ID(), discord.MessageCreate{
+			Content: "🎉 " + g.Prize + "\n" + result.Error(), AllowedMentions: &discord.AllowedMentions{}})
+	}
+	if err != nil {
+		m.app.Logger.Warn("tell host about giveaway result", slog.Any("err", err), slog.Int64("giveaway", id))
+	}
+	return nil
 }
 
 // finish picks winners, edits the giveaway message and announces the result. If only that fails, trying again does nothing.
@@ -282,7 +304,7 @@ func (m *Module) finish(ctx context.Context, guildID snowflake.ID, id int64) err
 	return nil
 }
 
-// notPosted tells whoever ended or rerolled the giveaway who won, because nobody else will hear about it.
+// notPosted tells whoever ended, rerolled or hosts the giveaway who won, because nobody else will hear about it.
 func notPosted(g *giveaway, winners []snowflake.ID) error {
 	won := "Nobody won."
 	if len(winners) > 0 {
@@ -325,7 +347,7 @@ func (m *Module) runTell(ctx context.Context, job scheduler.Job) error {
 	}
 	err = m.announce(g, m.entryCount(ctx, g.ID), p.Prefix, p.Winners)
 	if app.IsNotFound(err) || app.IsForbidden(err) { // the channel is gone or closed to the bot
-		return nil
+		return m.tellHost(ctx, g.ID, notPosted(g, p.Winners))
 	}
 	return err
 }

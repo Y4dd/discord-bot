@@ -316,6 +316,7 @@ Threshold is 2 from step 1.6.
   Reroll again until everyone who entered has been drawn → "Nobody is left to pick"; nobody is drawn twice.
 - [ ] 9.5 Start another and `/giveaway end` it early → ends now. A giveaway with no entries → "No one entered".
 - [ ] 9.5c Start a giveaway, take away the bot's **Send Messages** in that channel, `/giveaway end` it from another channel → it says it can't post the result, and who won.
+  Let one end by itself there → you get a DM saying who won.
 - [ ] 9.5b With two giveaways running, type part of one's prize in `/giveaway end` → only that one is suggested.
 - [ ] 9.5a Someone enters and then leaves the server → they can't win.
 - [ ] 9.6 `duration:10s` → error (at least 1 minute).
