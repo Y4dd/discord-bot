@@ -256,6 +256,7 @@ Leave it open to everyone for the rest of this section so the member can help te
 - [ ] 6.6a `/rolepanel create title:Any style:Dropdown` with two roles → a **Choose your roles** button opens a private menu with the roles you have already selected.
 - [ ] 6.6b `/rolepanel add` to that panel with a custom emoji from a server the bot isn't in → refused, and the panel still works.
 - [ ] 6.7 `/rolepanel remove panel:<Colors> role:@Green` → button disappears.
+- [ ] 6.7a Delete a role that is on a panel in Server Settings → its button or menu entry disappears by itself. Also when the bot was offline meanwhile.
 - [ ] 6.8 `/rolepanel delete panel:<Colors>` → message deleted.
 
 ---

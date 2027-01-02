@@ -28,7 +28,8 @@ func TestBackupBeforeUpgrade(t *testing.T) {
 	if _, err := old.Exec(`INSERT INTO jobs (guild_id, type, run_at, payload) VALUES (1, 'marker', 0, '{}')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := old.Exec(`INSERT INTO birthdays (guild_id, user_id, month, day) VALUES (1, 7, 1, 4); INSERT INTO birthday_runs VALUES (1, '2027-01-04')`); err != nil {
+	if _, err := old.Exec(`INSERT INTO birthdays (guild_id, user_id, month, day) VALUES (1, 7, 1, 4); INSERT INTO birthday_runs VALUES (1, '2027-01-04');
+		INSERT INTO event_series (guild_id, name, ping_role_id, duration_s, tz, dtstart, next_start, creator_id, created_at, slot) VALUES (1, 'all', 1, 1, '', 1, 1, 1, 1, 1), (1, 'some', 5, 1, '', 1, 1, 1, 1, 1)`); err != nil {
 		t.Fatal(err)
 	}
 	old.Close()
@@ -42,6 +43,10 @@ func TestBackupBeforeUpgrade(t *testing.T) {
 		var date string // who was congratulated today isn't again after the upgrade
 		if err := conn.QueryRow(`SELECT date FROM birthday_greetings WHERE guild_id = 1 AND user_id = 7`).Scan(&date); err != nil || date != "2027-01-04" {
 			t.Errorf("congratulated on %q, %v", date, err)
+		}
+		var pings string // @everyone didn't ping anyone before, and must not start to
+		if err := conn.QueryRow(`SELECT GROUP_CONCAT(name || ping_role_id) FROM event_series`).Scan(&pings); err != nil || pings != "all0,some5" {
+			t.Errorf("events ping %q, %v", pings, err)
 		}
 		conn.Close()
 		if files, err := os.ReadDir(backupDir(path)); err != nil || len(files) != 1 {
