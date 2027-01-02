@@ -17,7 +17,9 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 )
 
-const maxAttempts = 5
+// maxAttempts spreads retries over about 4 hours, so a Discord outage doesn't turn a temporary ban into
+// a permanent one or end a recurring event.
+const maxAttempts = 10
 
 type Job struct {
 	ID       int64

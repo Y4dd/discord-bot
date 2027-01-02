@@ -20,7 +20,7 @@ import (
 	"github.com/disgoorg/disgo/handler"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/jester/internal/app"
 )
 
 type Module struct {

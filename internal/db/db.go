@@ -16,7 +16,9 @@ var migrations embed.FS
 
 // Open opens (creating if needed) the SQLite database at path and runs all pending migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)", path)
+	// _txlock: transactions here read before they write. Started as plain readers they fail at once, without
+	// waiting for busy_timeout, if someone else writes in between.
+	dsn := fmt.Sprintf("file:%s?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)", path)
 	conn, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

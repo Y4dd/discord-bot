@@ -20,7 +20,7 @@ func TestParseDuration(t *testing.T) {
 			t.Errorf("ParseDuration(%q) = %v, %v; want %v", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "abc", "10", "5y", "m10", "0m"} {
+	for _, bad := range []string{"", "abc", "10", "5y", "m10", "0m", "11000d", "99999999999999w", "9999999d 9999999d"} {
 		if _, err := ParseDuration(bad); err == nil {
 			t.Errorf("ParseDuration(%q) expected error", bad)
 		}

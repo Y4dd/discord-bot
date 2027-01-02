@@ -14,7 +14,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/Y4dd/discord-bot/internal/web/demo"
+	"github.com/Y4dd/jester/internal/web/demo"
 )
 
 func main() {

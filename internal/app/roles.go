@@ -3,6 +3,7 @@ package app
 import (
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
@@ -37,6 +38,32 @@ func CheckAssignable(c *bot.Client, guildID, roleID snowflake.ID) error {
 	return nil
 }
 
+// CheckGrantable is CheckAssignable for a role that member wants the bot to hand out. Members can only
+// pick roles below their own highest one, or they could use the bot to promote themselves.
+func CheckGrantable(c *bot.Client, guildID snowflake.ID, member discord.Member, roleID snowflake.ID) error {
+	if err := CheckAssignable(c, guildID, roleID); err != nil {
+		return err
+	}
+	if g, ok := c.Caches.Guild(guildID); ok && g.OwnerID == member.User.ID {
+		return nil
+	}
+	if role, _ := c.Caches.Role(guildID, roleID); HighestRolePosition(c, guildID, member.RoleIDs) <= role.Position {
+		return Errorf("%s isn't below your own highest role, so you can't have me hand it out.", discord.RoleMention(roleID))
+	}
+	return nil
+}
+
+// CheckPostable verifies the bot can post embeds in channelID.
+func CheckPostable(c *bot.Client, guildID, channelID snowflake.ID) error {
+	const need = discord.PermissionViewChannel | discord.PermissionSendMessages | discord.PermissionEmbedLinks
+	ch, ok := c.Caches.Channel(channelID)
+	self, selfOK := c.Caches.SelfMember(guildID)
+	if !ok || selfOK && !c.Caches.MemberPermissionsInChannel(ch, self).Has(need) {
+		return Errorf("I can't post in %s. Give my role **View Channel**, **Send Messages** and **Embed Links** there first.", discord.ChannelMention(channelID))
+	}
+	return nil
+}
+
 var customEmoji = regexp.MustCompile(`^<(a?):([A-Za-z0-9_]+):(\d+)>$`)
 
 // ParseEmoji parses a unicode emoji or a custom emoji mention (<:name:id>) for components.
@@ -52,7 +79,7 @@ func ParseEmoji(s string) (*discord.ComponentEmoji, bool) {
 		}
 		return &discord.ComponentEmoji{ID: id, Name: m[2], Animated: m[1] == "a"}, true
 	}
-	if len([]rune(s)) > 8 { // not a single (possibly composed) emoji
+	if len([]rune(s)) > 8 || strings.ContainsFunc(s, func(r rune) bool { return r <= unicode.MaxASCII && unicode.IsLetter(r) }) { // not a single (possibly composed) emoji
 		return nil, false
 	}
 	return &discord.ComponentEmoji{Name: s}, true

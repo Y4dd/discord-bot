@@ -2,12 +2,16 @@ package modules
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/handler"
+	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/config"
+	"github.com/Y4dd/jester/internal/modules/core"
 )
 
 var nameRe = regexp.MustCompile(`^[-_\p{Ll}\p{N}]{1,32}$`)
@@ -15,7 +19,9 @@ var nameRe = regexp.MustCompile(`^[-_\p{Ll}\p{N}]{1,32}$`)
 // TestCommandDefinitions validates command definitions against Discord's limits,
 // which would otherwise only surface as a 400 when syncing commands at startup.
 func TestCommandDefinitions(t *testing.T) {
-	mods := All(&app.App{})
+	mods := All(&app.App{Config: config.Config{ // turn on the optional commands
+		SeerrSocket: "x", RequestUserIDs: []snowflake.ID{1}, OllamaSocket: "x",
+	}})
 	seen := map[string]string{}
 	total := 0
 	for _, m := range mods {
@@ -35,8 +41,30 @@ func TestCommandDefinitions(t *testing.T) {
 			checkOptions(t, "/"+sc.Name, sc.Options)
 		}
 	}
+	checkHelp(t, mods)
 	if total > 100 {
 		t.Errorf("%d slash commands exceeds Discord's limit of 100", total)
+	}
+}
+
+// checkHelp checks /help, which is built from the definitions, against Discord's embed limits.
+func checkHelp(t *testing.T, mods []app.Module) {
+	t.Helper()
+	embed := core.HelpEmbed(mods, discord.PermissionsAll)
+	total := len([]rune(embed.Title + embed.Description))
+	for _, f := range embed.Fields {
+		total += len([]rune(f.Name + f.Value))
+		if n := len([]rune(f.Value)); n > 1024 {
+			t.Errorf("/help: section %s has %d characters, Discord allows 1024", f.Name, n)
+		}
+	}
+	if total > 5900 || len(embed.Fields) > 25 {
+		t.Errorf("/help: %d characters in %d sections, Discord allows 6000 in 25", total, len(embed.Fields))
+	}
+	for _, f := range core.HelpEmbed(mods, discord.PermissionSendMessages).Fields {
+		if strings.Contains(f.Value, "`/ban`") || strings.Contains(f.Value, "`/config`") {
+			t.Errorf("/help shows staff commands to everyone: %s", f.Value)
+		}
 	}
 }
 

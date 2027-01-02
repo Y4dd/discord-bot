@@ -9,16 +9,16 @@ const NAV = [
 ];
 const LOGIN = {
   expired: "That sign-in took too long. Please try again.", cancelled: "Sign-in was cancelled.",
-  denied: "Your Discord account isn't on this bot's list of allowed users.",
+  denied: "Your Discord account isn't on Jester's list of allowed users.",
   failed: "Discord didn't accept the sign-in. If you run this bot, its log says why.",
 };
 
 function signIn() {
   const reason = LOGIN[new URLSearchParams(location.search).get("login")];
   history.replaceState(null, "", location.pathname + location.hash);
-  fill(app, h("main", { class: "signin" }, h("img", { src: "icon.svg", alt: "" }), h("h1", null, "Bot dashboard"),
+  fill(app, h("main", { class: "signin" }, h("img", { src: "icon.svg", alt: "" }), h("h1", null, "Jester"),
     reason && h("p", { class: "note bad", role: "alert" }, reason),
-    h("p", { class: "muted" }, "Manage music, playlists and settings for the servers you share with the bot."),
+    h("p", { class: "muted" }, "Manage music, playlists and settings for the servers you share with Jester."),
     h("a", { class: "btn primary", href: "/auth/login" }, "Sign in with Discord")));
 }
 
@@ -105,7 +105,7 @@ try {
     addEventListener("beforeunload", (e) => { if (ctx?.dirty?.()) e.preventDefault(); });
     show();
   } else {
-    fill(app, h("main", { class: "signin" }, h("h1", null, `Hi ${me.user.name}`), h("p", null, "You don't share a server with this bot yet. Once you do, reload this page."),
+    fill(app, h("main", { class: "signin" }, h("h1", null, `Hi ${me.user.name}`), h("p", null, "You don't share a server with Jester yet. Once you do, reload this page."),
       h("button", { type: "button", class: "btn", onclick: logout }, "Sign out")));
   }
 } catch (e) {

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/db"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/db"
 )
 
 func TestAwardCooldown(t *testing.T) {

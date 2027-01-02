@@ -1,37 +1,43 @@
-# discord-bot
+# Jester
 
-A multi-server Discord bot in Go ([disgo](https://github.com/disgoorg/disgo)) with moderation, music,
-recurring events, onboarding, self-roles, leveling, starboard, giveaways, polls, reminders,
-tickets and birthdays. State lives in a single SQLite file.
+A Discord bot you host yourself, for music, events, moderation and community fun. One instance serves any number of
+servers, and comes with a web dashboard. Written in Go ([disgo](https://github.com/disgoorg/disgo)), with everything
+stored in a single SQLite file.
+
+Add it to a server, run `/setup` and press the button: that's the whole setup. `/help` lists the commands you can use.
 
 ## Features
 
 | Area | Commands |
 |---|---|
-| Moderation | `/warn` `/warnings` `/unwarn` `/clearwarnings` `/case` `/reason` `/kick` `/ban` (optionally temporary) `/unban` `/timeout` `/untimeout` `/purge` `/slowmode` `/lock` `/unlock`. Every action gets a numbered case and is posted to the mod log. Warnings can escalate automatically to a timeout or ban. |
-| Music | `/play` (YouTube, SoundCloud, Spotify links, or search) `/skip` `/pause` `/resume` `/stop` `/queue` `/nowplaying` `/seek` `/loop` `/shuffle` `/volume`, and queue editing with `/move` `/jump` `/remove` (one track or a range) `/clearqueue` `/dedupe` (pick tracks by number or title), plus buttons on the now-playing message. A video link that is part of a playlist or mix queues only the video; add `full-playlist:True` for all of it. The bot leaves when idle or alone. By default only the DJ role (set with `/config dj`) and admins can use music; `/config dj-mode mode:Everyone` opens it to all. Controls give feedback on the now-playing message instead of posting chat lines. |
+| Moderation | `/warn` `/case history\|show\|reason\|revoke\|clear` `/kick` `/ban` (optionally temporary) `/unban` `/timeout` `/untimeout` `/purge` `/slowmode` `/lock` `/unlock`. Every action gets a numbered case and is posted to the mod log. Warnings can escalate automatically to a timeout or ban. |
+| Music | `/play` (search, or a link from YouTube, SoundCloud, Spotify, Bandcamp, Mixcloud, Twitch or Vimeo) `/skip` `/pause` `/resume` `/stop` `/nowplaying` `/seek` `/loop` `/shuffle` `/volume` and `/queue show\|move\|jump\|remove\|clear\|dedupe` (pick tracks by number or title), plus buttons on the now-playing message. A video link that is part of a playlist or mix queues only the video; add `full-playlist:True` for all of it. The bot leaves when idle or alone. Everyone can use music until you limit it to a DJ role with `/config dj`. Controls give feedback on the now-playing message instead of posting chat lines. |
 | Playlists | `/playlist create\|list\|show\|play\|add\|add-current\|save-queue\|remove\|rename\|delete`: personal playlists (follow you across servers) and server playlists (curated by DJs/admins). `add` imports whole YouTube/SoundCloud/Spotify playlists (`full-playlist:True` for a video link inside one). The ❤️ Like button saves to your "Liked songs". |
 | Events | `/event create` (form) `/event list` `/event info` `/event edit` `/event cancel`. Creates native Discord scheduled events. Pick a repeat from a dropdown (daily, weekdays, weekly, every 2 weeks, monthly by date or weekday, yearly), or pass any RRULE via `custom_repeat`. Start times are typed in the creator's timezone (`/timezone set`, else the server's) and shown to everyone in their own. Includes reminders and RSVP buttons. |
 | Onboarding | Welcome/goodbye messages with `{user}` `{username}` `{server}` `{count}` placeholders, auto-roles, and a verification button (`/verify-panel`). `/welcome-test` previews the welcome message. |
 | Self-roles | `/rolepanel create\|add\|remove\|delete`: button or dropdown panels, optionally exclusive (one role per panel) |
-| Engagement | `/rank` `/leaderboard` `/xp` (XP per message with cooldown, level-up reward roles), starboard, `/giveaway start\|end\|reroll`, `/poll` (native polls) |
+| Engagement | `/rank` `/leaderboard` `/xp` (XP per message with cooldown, level-up reward roles), starboard (skips private and age-restricted channels), `/giveaway start\|end\|reroll`, `/poll` (native polls) |
 | Utility | `/remind me\|list\|cancel`, `/ticket panel\|close\|add` (private threads + transcripts), `/birthday set\|remove\|upcoming` (announced at 09:00 server time) |
 | Requests | `/request` asks [Seerr](https://github.com/seerr-team/seerr) for a movie or show. Direct message only, and only for the users in `REQUEST_USER_IDS` |
 | AI | `/ask`, `/summarize` (up to 100 recent messages in the current channel). Answered by your own Ollama server. Replies are private, and the bot stores no prompts or replies. Tell your members before you turn this on, because `/summarize` sends their messages to that server. |
 | Personal | `/timezone set\|show\|clear`: your timezone for typing dates in events and reminders |
 | Dashboard | Web app for the queue, playlists, settings, moderation cases, events and leaderboard. See [Dashboard](#dashboard). |
-| Config | `/config view\|timezone\|modlog\|warn-escalation\|welcome\|autorole\|verify\|starboard\|leveling\|level-reward\|tickets\|birthdays\|dj\|dj-mode` |
+| Setup | `/setup` (recommended settings in one click), `/help`, and for single settings `/config view\|timezone\|modlog\|warn-escalation\|welcome\|autorole\|verify\|starboard\|leveling\|level-reward\|tickets\|birthdays\|dj` |
 
 ## Discord setup
 
 1. Create an application at <https://discord.com/developers/applications> and add a bot.
 2. Under **Bot → Privileged Gateway Intents**, enable **Server Members Intent** (welcome messages, auto-roles)
    and **Message Content Intent** (starboard text, ticket transcripts). The bot won't connect without them.
-3. Invite it with the `bot` and `applications.commands` scopes. Recommended permissions: Manage Roles, Manage Channels,
+   While you're there, name it Jester and give it a description: members see both on its profile.
+3. Invite it with the `bot` and `applications.commands` scopes. Recommended permissions: View Channels, Manage Roles, Manage Channels,
    Kick Members, Ban Members, Moderate Members, Manage Messages, Manage Threads, Create Private Threads,
    Send Messages (and in Threads), Embed Links, Attach Files, Read Message History, Add Reactions, Manage Events,
-   Connect, Speak.
+   Create Events, Connect, Speak. Add Mention Everyone if the ticket support role isn't mentionable, or tickets won't ping it.
 4. Move the bot's role **above** any roles it should assign (auto-roles, self-roles, level rewards, verify role).
+5. In your server, run `/setup` and press **Use recommended settings**. It only fills in what you haven't configured:
+   your timezone, a private `#mod-log`, a 1-hour timeout at 3 warnings, welcome and birthday messages in the server's system
+   channel, a `#starboard`, and levels. Undo any of it with `/config`.
 
 Spotify (optional): create an app at <https://developer.spotify.com/dashboard> and set `SPOTIFY_CLIENT_ID` /
 `SPOTIFY_CLIENT_SECRET`. Spotify audio can't be streamed, so the bot plays the matching song from YouTube instead.
@@ -140,7 +146,7 @@ commands register globally, which can take a while to show up.
 See [docs/TESTING.md](docs/TESTING.md) for the manual test plan against a real server.
 
 ```sh
-go test -tags nodave ./...                                      # unit tests (no network)
+go test -tags nodave ./...                                      # every command against a fake Discord, and unit tests (no network)
 go test -tags "nodave integration" ./internal/modules/music/    # real YouTube/SoundCloud streaming
 golangci-lint run                                               # lint and formatting (.golangci.yml)
 go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags nodave ./...   # known security holes

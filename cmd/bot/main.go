@@ -20,16 +20,16 @@ import (
 	"github.com/disgoorg/disgo/handler"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/config"
-	"github.com/Y4dd/discord-bot/internal/dave"
-	"github.com/Y4dd/discord-bot/internal/db"
-	"github.com/Y4dd/discord-bot/internal/guildcfg"
-	"github.com/Y4dd/discord-bot/internal/modules"
-	"github.com/Y4dd/discord-bot/internal/modules/music"
-	"github.com/Y4dd/discord-bot/internal/scheduler"
-	"github.com/Y4dd/discord-bot/internal/usercfg"
-	"github.com/Y4dd/discord-bot/internal/web"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/config"
+	"github.com/Y4dd/jester/internal/dave"
+	"github.com/Y4dd/jester/internal/db"
+	"github.com/Y4dd/jester/internal/guildcfg"
+	"github.com/Y4dd/jester/internal/modules"
+	"github.com/Y4dd/jester/internal/modules/music"
+	"github.com/Y4dd/jester/internal/scheduler"
+	"github.com/Y4dd/jester/internal/usercfg"
+	"github.com/Y4dd/jester/internal/web"
 )
 
 func main() {

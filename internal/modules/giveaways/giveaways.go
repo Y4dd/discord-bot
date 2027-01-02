@@ -6,7 +6,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,8 +17,8 @@ import (
 	"github.com/disgoorg/disgo/handler"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/scheduler"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/scheduler"
 )
 
 const jobEnd = "giveaways.end"
@@ -44,7 +46,7 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 	idOpt := discord.ApplicationCommandOptionInt{Name: "giveaway", Description: "Giveaway", Required: true, Autocomplete: true}
 	return []discord.ApplicationCommandCreate{
 		discord.SlashCommandCreate{
-			Name: "giveaway", Description: "Run giveaways", Contexts: app.GuildOnly,
+			Name: "giveaway", Description: "Start, end and reroll giveaways", Contexts: app.GuildOnly,
 			DefaultMemberPermissions: app.Perms(discord.PermissionManageGuild),
 			Options: []discord.ApplicationCommandOption{
 				discord.ApplicationCommandOptionSubCommand{
@@ -59,7 +61,7 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 				discord.ApplicationCommandOptionSubCommand{
 					Name: "reroll", Description: "Pick new winners for an ended giveaway",
 					Options: []discord.ApplicationCommandOption{idOpt,
-						discord.ApplicationCommandOptionInt{Name: "winners", Description: "How many to reroll (default: all)", MinValue: app.Ptr(1), MaxValue: app.Ptr(20)}},
+						discord.ApplicationCommandOptionUser{Name: "replace", Description: "Replace only this winner (default: all of them)"}},
 				},
 			},
 		},
@@ -265,7 +267,10 @@ func (m *Module) finish(ctx context.Context, id int64) error {
 	if err := m.saveResult(ctx, g); err != nil {
 		return err
 	}
-	m.announce(g, len(entries), "")
+	// The result is saved, so a retry of the job would stop early: log instead. /giveaway reroll still works.
+	if err := m.announce(g, len(entries), "", g.WinnerIDs); err != nil {
+		m.app.Logger.Warn("announce giveaway result", slog.Any("err", err), slog.Int64("giveaway", g.ID))
+	}
 	return nil
 }
 
@@ -279,19 +284,25 @@ func (m *Module) saveResult(ctx context.Context, g *giveaway) error {
 	return err
 }
 
-func (m *Module) announce(g *giveaway, entries int, prefix string) {
+// announce updates the giveaway message and congratulates winners, the ones who haven't been told yet.
+func (m *Module) announce(g *giveaway, entries int, prefix string, winners []snowflake.ID) error {
 	_, _ = m.app.Client.Rest.UpdateMessage(g.ChannelID, g.MessageID, discord.MessageUpdate{
 		Embeds: &[]discord.Embed{g.embed(entries)}, Components: app.Ptr(g.components()),
 	})
 	text := fmt.Sprintf("%sNo one entered the giveaway for **%s**.", prefix, g.Prize)
-	if len(g.WinnerIDs) > 0 {
-		text = fmt.Sprintf("%s🎉 Congratulations %s! You won **%s**!", prefix, mentions(g.WinnerIDs), g.Prize)
+	if len(winners) > 0 {
+		text = fmt.Sprintf("%s🎉 Congratulations %s! You won **%s**!", prefix, mentions(winners), g.Prize)
 	}
-	_, _ = m.app.Client.Rest.CreateMessage(g.ChannelID, discord.MessageCreate{
-		Content:          text,
-		AllowedMentions:  &discord.AllowedMentions{Users: g.WinnerIDs},
-		MessageReference: &discord.MessageReference{MessageID: &g.MessageID, FailIfNotExists: false},
-	})
+	msg := discord.MessageCreate{
+		Content: text, AllowedMentions: &discord.AllowedMentions{Users: winners},
+		MessageReference: &discord.MessageReference{MessageID: &g.MessageID},
+	}
+	_, err := m.app.Client.Rest.CreateMessage(g.ChannelID, msg)
+	if app.IsInvalid(err) { // the giveaway's message was deleted, so there is nothing to reply to
+		msg.MessageReference = nil
+		_, err = m.app.Client.Rest.CreateMessage(g.ChannelID, msg)
+	}
+	return err
 }
 
 // pick chooses up to n distinct users from pool, excluding any in exclude.
@@ -340,19 +351,26 @@ func (m *Module) reroll(d discord.SlashCommandInteractionData, e *handler.Comman
 	if err != nil {
 		return err
 	}
+	var kept []snowflake.ID
 	n := g.Winners
-	if v, ok := d.OptInt("winners"); ok {
-		n = v
+	if u, ok := d.OptUser("replace"); ok {
+		if !slices.Contains(g.WinnerIDs, u.ID) {
+			return app.Errorf("%s didn't win that giveaway.", u.Mention())
+		}
+		kept = slices.DeleteFunc(slices.Clone(g.WinnerIDs), func(id snowflake.ID) bool { return id == u.ID })
+		n = 1
 	}
 	fresh := pick(entries, n, g.WinnerIDs)
 	if len(fresh) == 0 {
 		return app.Errorf("There are no other entrants to pick from.")
 	}
-	g.WinnerIDs = fresh
+	g.WinnerIDs = append(kept, fresh...)
 	if err := m.saveResult(e.Ctx, g); err != nil {
 		return err
 	}
-	m.announce(g, len(entries), "🔄 Reroll! ")
+	if err := m.announce(g, len(entries), "🔄 Reroll! ", fresh); err != nil {
+		return err
+	}
 	return e.CreateMessage(app.Success("Rerolled giveaway #%d.", g.ID))
 }
 
@@ -371,10 +389,7 @@ func (m *Module) autocomplete(status string) handler.AutocompleteHandler {
 			if err := rows.Scan(&id, &prize); err != nil {
 				return err
 			}
-			name := fmt.Sprintf("#%d %s", id, prize)
-			if len([]rune(name)) > 100 {
-				name = string([]rune(name)[:99]) + "…"
-			}
+			name := app.Truncate(fmt.Sprintf("#%d %s", id, prize), 100)
 			choices = append(choices, discord.AutocompleteChoiceInt{Name: name, Value: int(id)})
 		}
 		return e.AutocompleteResult(choices)

@@ -17,6 +17,9 @@ var unitDurations = map[string]time.Duration{
 	"w": 7 * 24 * time.Hour, "week": 7 * 24 * time.Hour, "weeks": 7 * 24 * time.Hour,
 }
 
+// maxDuration also keeps the arithmetic far away from overflowing.
+const maxDuration = 10 * 365 * 24 * time.Hour
+
 // ParseDuration parses human durations like "10m", "1h30m", "2d", "1w 3d", "90 minutes".
 func ParseDuration(s string) (time.Duration, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
@@ -54,7 +57,9 @@ func ParseDuration(s string) (time.Duration, error) {
 		if !ok {
 			return 0, fmt.Errorf("invalid duration unit %q (use s, m, h, d, w)", s[ustart:i])
 		}
-		total += time.Duration(n) * unit
+		if total += time.Duration(n) * unit; n > int(maxDuration/unit) || total > maxDuration {
+			return 0, errors.New("that's too long (at most 10 years)")
+		}
 	}
 	if total <= 0 {
 		return 0, fmt.Errorf("duration must be positive")

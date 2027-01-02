@@ -14,8 +14,8 @@ import (
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/guildcfg"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/guildcfg"
 )
 
 type Module struct{ app *app.App }
@@ -48,8 +48,8 @@ func (m *Module) Register(r handler.Router) {
 
 func (m *Module) Listeners() []bot.EventListener {
 	return []bot.EventListener{
-		bot.NewListenerFunc(m.onJoin),
-		bot.NewListenerFunc(m.onLeave),
+		app.AsyncListener(m.app.Logger, m.onJoin),
+		app.AsyncListener(m.app.Logger, m.onLeave),
 	}
 }
 
@@ -77,13 +77,15 @@ func (m *Module) onJoin(e *events.GuildMemberJoin) {
 			}
 		}
 	}
-	m.sendWelcome(guildID, cfg, e.Member.User)
-}
-
-func (m *Module) sendWelcome(guildID snowflake.ID, cfg guildcfg.Settings, user discord.User) {
 	if cfg.WelcomeChannel == 0 {
 		return
 	}
+	if err := m.sendWelcome(guildID, cfg, e.Member.User); err != nil {
+		m.app.Logger.Warn("welcome message failed", slog.Any("err", err), slog.String("guild", guildID.String()))
+	}
+}
+
+func (m *Module) sendWelcome(guildID snowflake.ID, cfg guildcfg.Settings, user discord.User) error {
 	tpl := cfg.WelcomeMessage
 	if tpl == "" {
 		tpl = guildcfg.DefaultWelcomeMessage
@@ -98,9 +100,7 @@ func (m *Module) sendWelcome(guildID snowflake.ID, cfg guildcfg.Settings, user d
 		Content:         user.Mention(),
 		AllowedMentions: &discord.AllowedMentions{Users: []snowflake.ID{user.ID}},
 	})
-	if err != nil {
-		m.app.Logger.Warn("welcome message failed", slog.Any("err", err), slog.String("guild", guildID.String()))
-	}
+	return err
 }
 
 func (m *Module) onLeave(e *events.GuildMemberLeave) {
@@ -135,7 +135,9 @@ func (m *Module) welcomeTest(_ discord.SlashCommandInteractionData, e *handler.C
 	if cfg.WelcomeChannel == 0 {
 		return app.Errorf("No welcome channel set. Use `/config welcome` first.")
 	}
-	m.sendWelcome(*e.GuildID(), cfg, e.User())
+	if err := m.sendWelcome(*e.GuildID(), cfg, e.User()); err != nil {
+		return err
+	}
 	return e.CreateMessage(app.Success("Sent a test welcome message to %s.", discord.ChannelMention(cfg.WelcomeChannel)))
 }
 

@@ -23,15 +23,15 @@ import (
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/config"
-	"github.com/Y4dd/discord-bot/internal/db"
-	"github.com/Y4dd/discord-bot/internal/guildcfg"
-	"github.com/Y4dd/discord-bot/internal/modules/events"
-	"github.com/Y4dd/discord-bot/internal/modules/moderation"
-	"github.com/Y4dd/discord-bot/internal/modules/music"
-	"github.com/Y4dd/discord-bot/internal/usercfg"
-	"github.com/Y4dd/discord-bot/internal/web"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/config"
+	"github.com/Y4dd/jester/internal/db"
+	"github.com/Y4dd/jester/internal/guildcfg"
+	"github.com/Y4dd/jester/internal/modules/events"
+	"github.com/Y4dd/jester/internal/modules/moderation"
+	"github.com/Y4dd/jester/internal/modules/music"
+	"github.com/Y4dd/jester/internal/usercfg"
+	"github.com/Y4dd/jester/internal/web"
 )
 
 const (
@@ -56,7 +56,7 @@ const (
 )
 
 var people = map[snowflake.ID]string{
-	BotID: "Bot", Owner: "Robin", Member: "Sam", DJ: "Noor", Stranger: "Stranger",
+	BotID: "Jester", Owner: "Robin", Member: "Sam", DJ: "Noor", Stranger: "Stranger",
 	300000000000000004: "Kit", 300000000000000005: "Ash", 300000000000000006: "Juno", 300000000000000007: "Wren",
 }
 

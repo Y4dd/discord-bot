@@ -11,10 +11,10 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/handler"
 
-	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/jester/internal/app"
 )
 
-// Queue positions are 1-based, matching what /queue shows.
+// Queue positions are 1-based, matching what /queue show lists.
 
 func noTrackAt(pos int) error { return app.Errorf("There's no track at position %d.", pos) }
 
@@ -167,30 +167,39 @@ func positionOpt(name, desc string, required bool) discord.ApplicationCommandOpt
 	return discord.ApplicationCommandOptionInt{Name: name, Description: desc, Required: required, MinValue: app.Ptr(1), Autocomplete: true}
 }
 
-func (m *Module) queueCommands() []discord.ApplicationCommandCreate {
-	return []discord.ApplicationCommandCreate{
-		guildCmd("move", "Move a track to another place in the queue",
+func queueCommand() discord.SlashCommandCreate {
+	sub := func(name, desc string, opts ...discord.ApplicationCommandOption) discord.ApplicationCommandOption {
+		return discord.ApplicationCommandOptionSubCommand{Name: name, Description: desc, Options: opts}
+	}
+	return guildCmd("queue", "See and change what plays next",
+		sub("show", "Show the queue",
+			discord.ApplicationCommandOptionInt{Name: "page", Description: "Page number", MinValue: app.Ptr(1)}),
+		sub("move", "Move a track to another place in the queue",
 			positionOpt("position", "Track to move (type a number or part of the title)", true),
 			positionOpt("to", "New position (1 = plays next)", true)),
-		guildCmd("jump", "Jump straight to a track in the queue",
+		sub("jump", "Jump straight to a track in the queue",
 			positionOpt("position", "Track to play now (type a number or part of the title)", true)),
-		guildCmd("remove", "Remove one or more tracks from the queue",
+		sub("remove", "Remove one or more tracks from the queue",
 			positionOpt("position", "Track to remove (type a number or part of the title)", true),
 			positionOpt("to", "Remove everything from position up to this one", false)),
-		guildCmd("clearqueue", "Empty the queue but keep the current track playing"),
-		guildCmd("dedupe", "Remove duplicate tracks from the queue"),
-	}
+		sub("clear", "Empty the queue but keep the current track playing"),
+		sub("dedupe", "Remove duplicate tracks from the queue"),
+	)
 }
 
 func (m *Module) registerQueue(r handler.Router) {
-	r.SlashCommand("/move", m.control(m.move))
-	r.SlashCommand("/jump", m.control(m.jump))
-	r.SlashCommand("/remove", m.control(m.remove))
-	r.SlashCommand("/clearqueue", m.control(m.clearQueue))
-	r.SlashCommand("/dedupe", m.control(m.dedupe))
-	for _, c := range []string{"/move", "/jump", "/remove"} {
-		r.Autocomplete(c, m.queueAutocomplete)
-	}
+	r.Route("/queue", func(r handler.Router) {
+		r.SlashCommand("/show", m.showQueue)
+		r.SlashCommand("/move", m.control(m.move))
+		r.SlashCommand("/jump", m.control(m.jump))
+		r.SlashCommand("/remove", m.control(m.remove))
+		r.SlashCommand("/clear", m.control(m.clearQueue))
+		r.SlashCommand("/dedupe", m.control(m.dedupe))
+		for _, c := range []string{"/move", "/jump", "/remove"} {
+			r.Autocomplete(c, m.queueAutocomplete)
+		}
+	})
+	r.ButtonComponent("/queue-page/{page}", m.queuePage)
 }
 
 func (m *Module) move(p *Player, d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -234,8 +243,8 @@ func (m *Module) clearQueue(p *Player, _ discord.SlashCommandInteractionData, e 
 	if n == 0 {
 		return app.Errorf("The queue is already empty.")
 	}
-	p.Note(fmt.Sprintf("🧹 Cleared %d track%s%s", n, plural(n), by(e)))
-	return done(e, "🧹 Cleared **%d track%s** from the queue.", n, plural(n))
+	p.Note(fmt.Sprintf("🧹 Cleared %d track%s%s", n, app.Plural(n), by(e)))
+	return done(e, "🧹 Cleared **%d track%s** from the queue.", n, app.Plural(n))
 }
 
 func (m *Module) dedupe(p *Player, _ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -243,8 +252,8 @@ func (m *Module) dedupe(p *Player, _ discord.SlashCommandInteractionData, e *han
 	if n == 0 {
 		return done(e, "No duplicates in the queue.")
 	}
-	p.Note(fmt.Sprintf("🧹 Removed %d duplicate%s%s", n, plural(n), by(e)))
-	return done(e, "🧹 Removed **%d duplicate%s**.", n, plural(n))
+	p.Note(fmt.Sprintf("🧹 Removed %d duplicate%s%s", n, app.Plural(n), by(e)))
+	return done(e, "🧹 Removed **%d duplicate%s**.", n, app.Plural(n))
 }
 
 func (m *Module) queueAutocomplete(e *handler.AutocompleteEvent) error {
@@ -270,11 +279,7 @@ func queueChoices(queue []*Track, typed string) []discord.AutocompleteChoice {
 		if !strings.HasPrefix(num, typed) && !strings.Contains(strings.ToLower(t.Title), typed) {
 			continue
 		}
-		name := []rune(num + ". " + t.Title)
-		if len(name) > 100 {
-			name = append(name[:99], '…')
-		}
-		choices = append(choices, discord.AutocompleteChoiceInt{Name: string(name), Value: i + 1})
+		choices = append(choices, discord.AutocompleteChoiceInt{Name: app.Truncate(num+". "+t.Title, 100), Value: i + 1})
 	}
 	return choices
 }

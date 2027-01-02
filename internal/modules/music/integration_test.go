@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/config"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/config"
 )
 
 func testModule() *Module {
@@ -33,6 +33,26 @@ func TestIntegrationResolve(t *testing.T) {
 			continue
 		}
 		t.Logf("%s → %q (%s, %s)", in, tracks[0].Title, tracks[0].Source, tracks[0].Duration)
+	}
+}
+
+// Every track of a playlist must be from a site the bot plays.
+func TestIntegrationPlaylists(t *testing.T) {
+	m := testModule()
+	for _, in := range []string{
+		"https://soundcloud.com/forss/sets/soulhack",
+		"https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI",
+	} {
+		tracks, _, err := m.resolver.Resolve(context.Background(), in, false, 1)
+		if err != nil || len(tracks) < 2 {
+			t.Errorf("Resolve(%q) = %d tracks, %v", in, len(tracks), err)
+		}
+		for _, tr := range tracks {
+			if Classify(tr.Playable).Source == SourceRefused {
+				t.Errorf("%s would be refused", tr.Playable)
+			}
+		}
+		t.Logf("%s → %d tracks", in, len(tracks))
 	}
 }
 

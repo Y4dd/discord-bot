@@ -14,8 +14,8 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/config"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/config"
 )
 
 // fakeSeerr serves h on a Unix socket and returns a module that talks to it.

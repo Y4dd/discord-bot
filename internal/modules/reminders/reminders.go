@@ -11,8 +11,8 @@ import (
 	"github.com/disgoorg/disgo/handler"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/scheduler"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/scheduler"
 )
 
 const (
@@ -39,7 +39,7 @@ type payload struct {
 func (m *Module) Commands() []discord.ApplicationCommandCreate {
 	return []discord.ApplicationCommandCreate{
 		discord.SlashCommandCreate{
-			Name: "remind", Description: "Reminders", Contexts: app.GuildOnly,
+			Name: "remind", Description: "Get reminded of something later, here or in DMs", Contexts: app.GuildOnly,
 			Options: []discord.ApplicationCommandOption{
 				discord.ApplicationCommandOptionSubCommand{
 					Name: "me", Description: "Set a reminder",
@@ -100,7 +100,7 @@ func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.Comman
 	}
 	loc := app.LoadLocation(tzName)
 	if tz, ok := d.OptString("timezone"); ok {
-		if !app.ValidTimezone(tz) || strings.EqualFold(tz, "local") {
+		if !app.ValidTimezone(tz) {
 			return app.Errorf("Unknown timezone %q.", tz)
 		}
 		loc = app.LoadLocation(tz)
@@ -168,11 +168,7 @@ func (m *Module) list(_ discord.SlashCommandInteractionData, e *handler.CommandE
 	for _, j := range jobs {
 		var p payload
 		_ = j.Decode(&p)
-		text := []rune(p.Text)
-		if len(text) > 60 {
-			text = append(text[:59], '…')
-		}
-		fmt.Fprintf(&b, "`%d` · %s · %s\n", j.ID, app.Timestamp(j.RunAt, "R"), string(text))
+		fmt.Fprintf(&b, "`%d` · %s · %s\n", j.ID, app.Timestamp(j.RunAt, "R"), app.Truncate(p.Text, 60))
 	}
 	return e.CreateMessage(discord.MessageCreate{
 		Embeds: []discord.Embed{{Title: "Your reminders", Description: b.String(), Color: app.ColorInfo}},
@@ -202,6 +198,11 @@ func (m *Module) autocomplete(e *handler.AutocompleteEvent) error {
 	if err != nil {
 		return err
 	}
+	tz, _, err := m.app.UserTimezone(e.Ctx, *e.GuildID(), e.User().ID)
+	if err != nil {
+		return err
+	}
+	loc := app.LoadLocation(tz)
 	var choices []discord.AutocompleteChoice
 	for _, j := range jobs {
 		if len(choices) == 25 {
@@ -209,10 +210,7 @@ func (m *Module) autocomplete(e *handler.AutocompleteEvent) error {
 		}
 		var p payload
 		_ = j.Decode(&p)
-		name := fmt.Sprintf("%d · %s · %s", j.ID, j.RunAt.UTC().Format("Jan 2 15:04 UTC"), p.Text)
-		if r := []rune(name); len(r) > 100 {
-			name = string(r[:99]) + "…"
-		}
+		name := app.Truncate(fmt.Sprintf("%d · %s · %s", j.ID, j.RunAt.In(loc).Format("Jan 2 15:04"), p.Text), 100)
 		choices = append(choices, discord.AutocompleteChoiceInt{Name: name, Value: int(j.ID)})
 	}
 	return e.AutocompleteResult(choices)

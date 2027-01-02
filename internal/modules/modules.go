@@ -2,27 +2,28 @@
 package modules
 
 import (
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/modules/ai"
-	"github.com/Y4dd/discord-bot/internal/modules/birthdays"
-	"github.com/Y4dd/discord-bot/internal/modules/core"
-	"github.com/Y4dd/discord-bot/internal/modules/events"
-	"github.com/Y4dd/discord-bot/internal/modules/giveaways"
-	"github.com/Y4dd/discord-bot/internal/modules/leveling"
-	"github.com/Y4dd/discord-bot/internal/modules/moderation"
-	"github.com/Y4dd/discord-bot/internal/modules/music"
-	"github.com/Y4dd/discord-bot/internal/modules/onboarding"
-	"github.com/Y4dd/discord-bot/internal/modules/polls"
-	"github.com/Y4dd/discord-bot/internal/modules/reminders"
-	"github.com/Y4dd/discord-bot/internal/modules/requests"
-	"github.com/Y4dd/discord-bot/internal/modules/roles"
-	"github.com/Y4dd/discord-bot/internal/modules/starboard"
-	"github.com/Y4dd/discord-bot/internal/modules/tickets"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/modules/ai"
+	"github.com/Y4dd/jester/internal/modules/birthdays"
+	"github.com/Y4dd/jester/internal/modules/core"
+	"github.com/Y4dd/jester/internal/modules/events"
+	"github.com/Y4dd/jester/internal/modules/giveaways"
+	"github.com/Y4dd/jester/internal/modules/leveling"
+	"github.com/Y4dd/jester/internal/modules/moderation"
+	"github.com/Y4dd/jester/internal/modules/music"
+	"github.com/Y4dd/jester/internal/modules/onboarding"
+	"github.com/Y4dd/jester/internal/modules/polls"
+	"github.com/Y4dd/jester/internal/modules/reminders"
+	"github.com/Y4dd/jester/internal/modules/requests"
+	"github.com/Y4dd/jester/internal/modules/roles"
+	"github.com/Y4dd/jester/internal/modules/starboard"
+	"github.com/Y4dd/jester/internal/modules/tickets"
 )
 
 func All(a *app.App) []app.Module {
-	return []app.Module{
-		core.New(a),
+	c := core.New(a)
+	c.Modules = []app.Module{
+		c,
 		moderation.New(a),
 		events.New(a),
 		music.New(a),
@@ -38,4 +39,5 @@ func All(a *app.App) []app.Module {
 		requests.New(a),
 		ai.New(a),
 	}
+	return c.Modules
 }

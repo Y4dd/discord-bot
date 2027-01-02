@@ -1,0 +1,580 @@
+package modules
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/Y4dd/jester/internal/guildcfg"
+)
+
+const basic = discord.PermissionViewChannel | discord.PermissionSendMessages | discord.PermissionReadMessageHistory
+
+var (
+	owner  = &person{id: 11, name: "olive", perms: discord.PermissionsAll}
+	member = &person{id: 12, name: "max", perms: basic}
+	other  = &person{id: 13, name: "kit", perms: basic}
+	gone   = &person{id: 14, name: "gone"} // not in the server
+)
+
+// TestEndToEnd works through docs/TESTING.md: every command, button, menu, form and timer, as real interactions.
+func TestEndToEnd(t *testing.T) {
+	w := newWorld(t)
+	for _, part := range []struct {
+		name string
+		run  func(*world)
+	}{
+		{"setup", testSetup}, {"config", testConfig}, {"moderation", testModeration}, {"onboarding", testOnboarding},
+		{"roles", testRoles}, {"leveling", testLeveling}, {"events", testEvents}, {"music", testMusic}, {"playlists", testPlaylists},
+		{"starboard", testStarboard}, {"giveaways", testGiveaways}, {"reminders", testReminders}, {"tickets", testTickets},
+		{"birthdays", testBirthdays}, {"rest", testRest},
+	} {
+		t.Run(part.name, func(t *testing.T) {
+			w.t = t
+			part.run(w)
+		})
+	}
+	w.t = t
+	for path := range w.command {
+		if !w.ran[path] {
+			t.Errorf("%s was never tried", path)
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, l := range w.logs {
+		t.Errorf("unexpected log: %s", l)
+	}
+}
+
+func (w *world) settings() guildcfg.Settings {
+	w.t.Helper()
+	s, err := w.app.Settings.Get(w.t.Context(), guildID)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return s
+}
+
+func testSetup(w *world) {
+	g, _ := w.client.Caches.Guild(guildID)
+	w.client.EventManager.DispatchEvent(&events.GuildJoin{GenericGuild: &events.GenericGuild{GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID}, Guild: g})
+	w.posted(system, "/setup")
+
+	if help := w.ok(member, "/help", nil); strings.Contains(help, "`/config`") || !strings.Contains(help, "`/play`") {
+		w.t.Errorf("/help for a member: %s", help)
+	}
+	w.says(w.ok(owner, "/help", nil), "`/config`")
+
+	w.ok(owner, "/timezone set", obj{"timezone": "Europe/London"})
+	w.says(w.ok(owner, "/setup", nil), "#mod-log")
+	w.refused(w.click(member, "recommended"), "Manage Server")
+	w.says(w.clickOK(owner, "recommended"), "Setup finished")
+	s := w.settings()
+	if s.Timezone != "Europe/London" || s.WelcomeChannel != system || s.BirthdayChannel != system || !s.LevelingEnabled || s.WarnTimeoutAt != 3 {
+		w.t.Errorf("settings after setup: %+v", s)
+	}
+	for _, id := range []snowflake.ID{s.ModLogChannel, s.StarboardChannel} {
+		ch := w.channels[id]
+		if ch == nil {
+			w.t.Fatalf("setup didn't create channel %d", id)
+		}
+		w.addChannel(ch) // Discord would announce it
+	}
+	w.says(w.ok(owner, "/setup", nil), "already set up")
+}
+
+func testConfig(w *world) {
+	w.ok(owner, "/config modlog", obj{"channel": modLog})
+	w.ok(owner, "/config starboard", obj{"channel": board, "threshold": 2})
+	w.ok(owner, "/config timezone", obj{"timezone": "UTC"})
+	w.refused(w.run(owner, general, "/config timezone", obj{"timezone": "Mars/Olympus"}), "nknown timezone")
+	w.ok(owner, "/config welcome", obj{"channel": system, "message": strings.Repeat("x", 1400) + "{user}", "goodbye": "Bye {username}"})
+	w.ok(owner, "/config welcome", obj{"channel": system})
+	if s := w.settings(); s.GoodbyeMessage != "Bye {username}" {
+		w.t.Errorf("changing the channel lost the goodbye message: %+v", s)
+	}
+	w.ok(owner, "/config welcome", obj{"message": "Hey {user}"})
+	w.ok(owner, "/config leveling", obj{"enabled": true})
+	w.ok(owner, "/config level-reward", obj{"level": 1, "role": reward})
+	w.ok(owner, "/config tickets", obj{"support_role": supportRole, "log_channel": modLog})
+	w.ok(owner, "/config birthdays", obj{"channel": system, "role": blue})
+	w.ok(owner, "/config verify", obj{"role": verified})
+	w.refused(w.run(owner, general, "/config verify", obj{"role": above}), "above my highest role")
+	w.ok(owner, "/config autorole", obj{"role": red})
+	w.refused(w.run(owner, general, "/config warn-escalation", obj{"timeout_at": 3, "timeout_minutes": 1, "ban_at": 2}), "")
+	w.ok(owner, "/config warn-escalation", obj{"timeout_at": 2, "timeout_minutes": 1, "ban_at": 4})
+	w.ok(owner, "/config dj", obj{"role": djRole})
+	view := w.ok(owner, "/config view", nil)
+	w.says(view, djRole.String())
+	w.says(w.ok(member, "/timezone show", nil), "UTC")
+	if len(w.complete(member, "/timezone set", "timezone", "new york")) == 0 {
+		w.t.Error("no timezone suggestions")
+	}
+	w.ok(member, "/timezone set", obj{"timezone": "America/New_York"})
+	w.ok(member, "/timezone show", nil)
+	w.ok(member, "/timezone clear", nil)
+}
+
+func testModeration(w *world) {
+	warn := func() string { return w.ok(owner, "/warn", obj{"user": member, "reason": "spam"}) }
+	w.says(warn(), "1 active warning")
+	w.posted(modLog, "spam")
+	w.says(warn(), "Escalated: timed out")
+	w.says(w.ok(owner, "/case history", obj{"user": member}), "2 active warnings")
+	w.ok(owner, "/case revoke", obj{"case": 1})
+	w.refused(w.run(owner, general, "/case revoke", obj{"case": 1}), "already revoked")
+	w.refused(w.run(owner, general, "/case revoke", obj{"case": 3}), "warning") // the automatic timeout
+	w.ok(owner, "/case reason", obj{"case": 2, "reason": "updated"})
+	w.says(w.ok(owner, "/case show", obj{"case": 2}), "updated")
+	w.refused(w.run(owner, general, "/case show", obj{"case": 999}), "not found")
+	w.says(w.ok(owner, "/case clear", obj{"user": member}), "Revoked 1 warning ")
+
+	w.refused(w.run(owner, general, "/warn", obj{"user": owner, "reason": "x"}), "yourself")
+	w.refused(w.run(owner, general, "/kick", obj{"user": w.people[selfID]}), "myself")
+	member.roles = []snowflake.ID{above}
+	w.cacheMember(member)
+	w.refused(w.run(owner, general, "/kick", obj{"user": member}), "role")
+	member.roles = nil
+	w.cacheMember(member)
+	w.refused(w.run(other, general, "/kick", obj{"user": owner}), "owner")
+	w.ok(owner, "/kick", obj{"user": member, "reason": "out"})
+
+	w.ok(owner, "/timeout", obj{"user": member, "duration": "2m"})
+	w.refused(w.run(owner, general, "/timeout", obj{"user": member, "duration": "30d"}), "28 days")
+	w.refused(w.run(owner, general, "/timeout", obj{"user": member, "duration": "abc"}), "nvalid duration")
+	w.refused(w.run(owner, general, "/untimeout", obj{"user": member}), "isn't timed out")
+
+	w.ok(owner, "/ban", obj{"user": member, "duration": "2m", "delete_messages": 3600})
+	w.due("moderation.unban")
+	if w.banned[member.id] {
+		w.t.Error("the temporary ban never ended")
+	}
+	w.posted(modLog, "Temporary ban expired")
+	w.ok(owner, "/ban", obj{"user": gone})
+	w.ok(owner, "/unban", obj{"user_id": gone.id.String()})
+	w.refused(w.run(owner, general, "/unban", obj{"user_id": gone.id.String()}), "isn't banned")
+	w.refused(w.run(owner, general, "/unban", obj{"user_id": "hello"}), "valid user ID")
+
+	for i := range 6 {
+		w.store(general, obj{"content": fmt.Sprint("m", i)}, []snowflake.ID{member.id, other.id}[i%2])
+	}
+	w.ok(owner, "/purge", obj{"amount": 50, "user": member})
+	for _, m := range w.inChannel(general) {
+		if a, _ := m["author"].(obj); a["id"] == member.id {
+			w.t.Error("a purged message is still there")
+		}
+	}
+	w.ok(owner, "/purge", obj{"amount": 1})
+	w.ok(owner, "/slowmode", obj{"interval": "10s"})
+	w.ok(owner, "/slowmode", obj{"interval": "off"})
+	w.ok(owner, "/lock", obj{"reason": "raid"})
+	w.ok(owner, "/unlock", nil)
+}
+
+func (w *world) joins(p *person) {
+	g := events.GenericGuildMember{GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID,
+		Member: discord.Member{GuildID: guildID, User: discord.User{ID: p.id, Username: p.name}}}
+	w.client.EventManager.DispatchEvent(&events.GuildMemberJoin{GenericGuildMember: &g})
+}
+
+func testOnboarding(w *world) {
+	w.ok(owner, "/welcome-test", nil)
+	w.posted(system, "Hey <@11>")
+	w.joins(member)
+	w.posted(system, "Hey <@12>")
+	w.called(fmt.Sprintf("PUT guilds/%d/members/%d/roles/%d", guildID, member.id, red))
+	w.client.EventManager.DispatchEvent(&events.GuildMemberLeave{GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID,
+		User: discord.User{ID: 12, Username: "max"}})
+	w.posted(system, "Bye max")
+
+	w.ok(owner, "/verify-panel", obj{"message": "Click"})
+	w.says(w.clickOK(member, "Verify"), "verified")
+	if !slices.Contains(member.roles, verified) {
+		w.t.Error("no verified role")
+	}
+	w.says(w.clickOK(member, "Verify"), "already verified")
+	w.ok(owner, "/config verify", nil)
+	w.refused(w.click(member, "Verify"), "isn't configured")
+}
+
+func testRoles(w *world) {
+	member.roles = nil
+	w.says(w.ok(owner, "/rolepanel create", obj{"title": "Colors", "style": "buttons"}), "#1")
+	w.ok(owner, "/rolepanel add", obj{"panel": 1, "role": red, "emoji": "🔴"})
+	w.ok(owner, "/rolepanel add", obj{"panel": 1, "role": blue})
+	w.refused(w.run(owner, general, "/rolepanel add", obj{"panel": 1, "role": above}), "above my highest role")
+	w.refused(w.run(owner, general, "/rolepanel add", obj{"panel": 1, "role": blue, "emoji": "blue"}), "emoji")
+	w.says(w.clickOK(member, "Red"), "Gave you")
+	w.says(w.clickOK(member, "Red"), "Removed")
+	w.ok(owner, "/rolepanel remove", obj{"panel": 1, "role": blue})
+	if _, c := w.control("Blue"); c != nil {
+		w.t.Error("a removed role is still on the panel")
+	}
+
+	w.ok(owner, "/rolepanel create", obj{"title": "Team", "style": "dropdown", "exclusive": true})
+	w.ok(owner, "/rolepanel add", obj{"panel": 2, "role": red})
+	w.ok(owner, "/rolepanel add", obj{"panel": 2, "role": blue})
+	w.says(w.clickOK(member, "/role-select/2", red.String()), "Added")
+	w.clickOK(member, "/role-select/2", blue.String())
+	if !slices.Equal(member.roles, []snowflake.ID{blue}) {
+		w.t.Errorf("roles after switching = %v", member.roles)
+	}
+	if got := w.complete(owner, "/rolepanel delete", "panel", ""); len(got) != 2 {
+		w.t.Errorf("panel suggestions = %v", got)
+	}
+	w.ok(owner, "/rolepanel delete", obj{"panel": 1})
+	w.ok(owner, "/rolepanel delete", obj{"panel": 2})
+	member.roles = nil
+}
+
+func (w *world) chat(p *person, channel snowflake.ID, content string) obj {
+	w.mu.Lock()
+	m := w.store(channel, obj{"content": content}, p.id)
+	w.mu.Unlock()
+	id := m["id"].(snowflake.ID)
+	w.client.EventManager.DispatchEvent(&events.GuildMessageCreate{GenericGuildMessage: &events.GenericGuildMessage{
+		GenericEvent: events.NewGenericEvent(w.client, 0, 0), MessageID: id, ChannelID: channel, GuildID: guildID,
+		Message: discord.Message{ID: id, ChannelID: channel, Content: content, Author: discord.User{ID: p.id, Username: p.name}}}})
+	return m
+}
+
+func testLeveling(w *world) {
+	w.chat(member, general, "hello")
+	w.eventually("XP for a message", func() bool {
+		var xp int
+		_ = w.app.DB.QueryRow(`SELECT xp FROM member_xp WHERE user_id = 12`).Scan(&xp)
+		return xp > 0
+	})
+	w.ok(member, "/rank", nil)
+	w.says(w.ok(owner, "/xp", obj{"user": member, "amount": 200}), "level 1")
+	if !slices.Contains(member.roles, reward) {
+		w.t.Error("no reward role")
+	}
+	w.refused(w.run(member, general, "/rank", obj{"user": w.people[selfID]}), "Bots don't earn XP")
+	for i := range 25 {
+		if _, err := w.app.DB.Exec(`INSERT INTO member_xp (guild_id, user_id, xp, messages) VALUES (?, ?, ?, 1)`, int64(guildID), 5000+i, i); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	first := w.ok(member, "/leaderboard", nil)
+	if second := w.clickOK(member, "Next"); first == second {
+		w.t.Error("the leaderboard's Next button did nothing")
+	}
+	w.clickOK(member, "Previous")
+	w.ok(owner, "/xp", obj{"user": member, "amount": -100000})
+	w.says(w.ok(member, "/rank", nil), "0")
+}
+
+func testEvents(w *world) {
+	form := func(opts, values obj) error {
+		w.t.Helper()
+		if err := w.run(owner, general, "/event create", opts); err != nil {
+			return err
+		}
+		return w.submit(owner, values)
+	}
+	tomorrow := time.Now().UTC().Add(24 * time.Hour).Format("2006-01-02 15:04")
+	w.ok(owner, "/timezone set", obj{"timezone": "UTC"})
+	w.refused(w.run(owner, general, "/event create", nil), "location")
+	if err := form(obj{"channel": lounge, "reminders": "3m, 1m"}, obj{"title": "Daily test", "start": tomorrow, "duration": "2m", "repeat": "daily", "description": ""}); err != nil {
+		w.t.Fatal(err)
+	}
+	w.says(w.answer(), "Event created")
+	w.says(w.answer(), "Daily")
+	w.refused(form(obj{"location": "x"}, obj{"title": "t", "start": "2020-01-01 10:00", "duration": "1h", "repeat": "none"}), "future")
+	w.refused(form(obj{"location": "x"}, obj{"title": "t", "start": "next friday", "duration": "1h", "repeat": "none"}), "")
+	w.refused(form(obj{"location": "x"}, obj{"title": "t", "start": tomorrow, "duration": "9d", "repeat": "none"}), "7 days")
+	w.refused(w.run(owner, general, "/event create", obj{"location": "x", "custom_repeat": "FREQ=HOURLY"}), "")
+
+	w.clickOK(member, "/going")
+	w.clickOK(member, "/maybe")
+	w.says(w.clickOK(member, "/going"), "")
+	if len(w.complete(owner, "/event info", "event", "dai")) != 1 {
+		w.t.Error("no event suggestion")
+	}
+	w.says(w.ok(member, "/event info", obj{"event": 1}), member.id.String())
+	w.ok(owner, "/event edit", obj{"event": 1, "name": "Renamed", "duration": "5m"})
+	w.says(w.ok(owner, "/event list", nil), "Renamed")
+
+	w.due("event:1:remind:1")
+	w.posted(general, "<@12>")
+	w.due("events.start")
+	native := func() (out []obj) {
+		for _, e := range w.native {
+			out = append(out, e)
+		}
+		return out
+	}
+	if e := native(); len(e) != 1 || e[0]["status"] != float64(2) {
+		w.t.Errorf("the Discord event didn't start: %v", e)
+	}
+	before, _ := w.control("/going")
+	w.due("events.end")
+	if len(w.native) != 2 {
+		w.t.Errorf("no new Discord event for the next day: %v", w.native)
+	}
+	if err := w.send(member, general, 3, obj{"custom_id": before["components"].([]any)[0].(obj)["components"].([]any)[0].(obj)["custom_id"], "component_type": 2}, before); err == nil {
+		w.t.Error("RSVP to a past occurrence was accepted")
+	}
+	w.ok(owner, "/event cancel", obj{"event": 1, "scope": "next"})
+	w.ok(owner, "/event cancel", obj{"event": 1, "scope": "series"})
+	w.ok(owner, "/event list", nil)
+	w.refused(w.run(owner, general, "/event info", obj{"event": 999}), "")
+}
+
+func testMusic(w *world) {
+	play := func(p *person, q string) error { return w.run(p, general, "/play", obj{"query": q}) }
+	w.refused(play(member, "a song"), "role to use music") // the DJ role set in testConfig
+	w.ok(owner, "/config dj", nil)
+	w.refused(play(other, "a song"), "voice channel")
+	w.refused(play(member, "http://127.0.0.1:8080/x"), "aren't supported")
+	w.refused(w.run(member, general, "/skip", nil), "Nothing is playing")
+
+	w.ok(member, "/play", obj{"query": "first song"})
+	w.posted(general, "first song")
+	for i := range 24 {
+		w.ok(member, "/play", obj{"query": fmt.Sprintf("song %02d", i)})
+	}
+	w.refused(w.run(other, general, "/skip", nil), "You need to be in")
+	first := w.ok(member, "/queue show", nil)
+	w.says(first, "song 00")
+	if second := w.clickOK(member, "Next"); first == second || strings.Contains(second, "song 00") {
+		w.t.Error("the queue's Next button did nothing")
+	}
+	w.ok(other, "/nowplaying", nil)
+	if len(w.complete(member, "/queue move", "position", "song 03")) != 1 {
+		w.t.Error("no queue suggestion")
+	}
+	w.ok(member, "/queue move", obj{"position": 4, "to": 1})
+	w.ok(member, "/queue remove", obj{"position": 2, "to": 3})
+	w.refused(w.run(member, general, "/queue remove", obj{"position": 400}), "")
+	w.ok(member, "/queue dedupe", nil)
+	w.ok(member, "/pause", nil)
+	w.refused(w.run(member, general, "/pause", nil), "")
+	w.eventually("the button offers to resume", func() bool { _, c := w.control("Resume"); return c != nil })
+	w.clickOK(member, "Resume")
+	w.ok(member, "/pause", nil)
+	w.ok(member, "/resume", nil)
+	w.ok(member, "/seek", obj{"position": "1:30"})
+	w.refused(w.run(member, general, "/seek", obj{"position": "99:00"}), "past the end")
+	w.ok(member, "/volume", obj{"percent": 50})
+	w.ok(member, "/loop", obj{"mode": "queue"})
+	w.ok(member, "/loop", obj{"mode": "off"})
+	w.ok(member, "/shuffle", nil)
+	w.ok(member, "/queue jump", obj{"position": 3})
+	w.ok(member, "/skip", nil)
+	for _, b := range []string{"/music/skip", "/music/loop", "/music/shuffle", "/music/pause", "/music/pause"} {
+		w.clickOK(member, b)
+	}
+	w.says(w.clickOK(member, "/music-like"), "Liked songs")
+	w.ok(member, "/queue clear", nil)
+}
+
+func testPlaylists(w *world) {
+	w.ok(member, "/playlist create", obj{"name": "Chill"})
+	w.refused(w.run(member, general, "/playlist create", obj{"name": "chill"}), "already")
+	w.refused(w.run(member, general, "/playlist add", obj{"playlist": "Chill", "query": "http://192.168.1.1/"}), "aren't supported")
+	for i := range 25 {
+		w.ok(member, "/playlist add", obj{"playlist": "Chill", "query": fmt.Sprint("track ", i)})
+	}
+	w.ok(member, "/playlist add-current", obj{"playlist": "Chill"})
+	first := w.ok(member, "/playlist show", obj{"playlist": "Chill"})
+	if w.clickOK(member, "Next") == first {
+		w.t.Error("the playlist's page button did nothing")
+	}
+	w.refused(w.click(other, "Previous"), "")
+	w.ok(member, "/playlist remove", obj{"playlist": "Chill", "position": 2})
+	w.refused(w.run(member, general, "/playlist remove", obj{"playlist": "Chill", "position": 999}), "")
+	w.ok(member, "/playlist rename", obj{"playlist": "Chill", "name": "Focus"})
+	w.says(w.ok(member, "/playlist play", obj{"playlist": "Focus", "next": true}), "Focus")
+	w.ok(member, "/playlist save-queue", obj{"playlist": "Tonight"})
+	w.refused(w.run(owner, general, "/playlist show", obj{"playlist": "Focus"}), "No playlist called")
+	if got := w.complete(member, "/playlist play", "playlist", ""); len(got) != 3 { // with Liked songs
+		w.t.Errorf("playlist suggestions = %v", got)
+	}
+	w.ok(owner, "/playlist create", obj{"name": "Party", "scope": "guild"})
+	w.refused(w.run(member, general, "/playlist add", obj{"playlist": "Party", "query": "x"}), "server playlists")
+	for i := range 20 {
+		w.ok(member, "/playlist create", obj{"name": fmt.Sprintf("%02d %s", i, strings.Repeat("n", 40))})
+	}
+	w.says(w.ok(member, "/playlist list", nil), "Party")
+	w.ok(owner, "/playlist delete", obj{"playlist": "Party"})
+	w.clickOK(owner, "Delete playlist")
+	w.refused(w.run(owner, general, "/playlist show", obj{"playlist": "Party"}), "No playlist called")
+	w.ok(member, "/stop", nil)
+	w.refused(w.run(member, general, "/skip", nil), "Nothing is playing")
+}
+
+func testStarboard(w *world) {
+	star := func(channel snowflake.ID, content string, n int) {
+		m := w.chat(other, channel, content)
+		w.mu.Lock()
+		m["reactions"] = []any{obj{"count": n, "count_details": obj{}, "me": false, "emoji": obj{"id": nil, "name": "⭐"}, "burst_colors": []any{}}}
+		id := m["id"].(snowflake.ID)
+		w.mu.Unlock()
+		name := "⭐"
+		g := events.GenericGuildMessageReaction{GenericEvent: events.NewGenericEvent(w.client, 0, 0), UserID: 11, ChannelID: channel, MessageID: id, GuildID: guildID,
+			Emoji: discord.PartialEmoji{Name: &name}}
+		w.client.EventManager.DispatchEvent(&events.GuildMessageReactionAdd{GenericGuildMessageReaction: &g})
+	}
+	star(staffRoom, "secret plan", 9)
+	star(general, "not enough", 1)
+	star(general, "so funny", 2)
+	w.posted(board, "so funny")
+	time.Sleep(100 * time.Millisecond)
+	for _, m := range w.inChannel(board) {
+		if s := string(encode(m)); strings.Contains(s, "secret") || strings.Contains(s, "not enough") {
+			w.t.Errorf("must not be on the starboard: %s", s)
+		}
+	}
+}
+
+func testGiveaways(w *world) {
+	w.refused(w.run(owner, general, "/giveaway start", obj{"prize": "Nitro", "duration": "10s"}), "")
+	w.ok(owner, "/giveaway start", obj{"prize": "Nitro", "duration": "2m", "winners": 1})
+	w.says(w.clickOK(member, "Enter"), "")
+	w.clickOK(member, "Enter") // leaves
+	w.clickOK(member, "Enter")
+	w.clickOK(other, "Enter")
+	w.due("giveaways.end")
+	w.posted(general, "ongratulations")
+	w.says(w.ok(owner, "/giveaway reroll", obj{"giveaway": 1}), "")
+	w.posted(general, "eroll")
+	w.ok(owner, "/giveaway start", obj{"prize": "Nothing", "duration": "1h"})
+	if len(w.complete(owner, "/giveaway end", "giveaway", "")) != 1 {
+		w.t.Error("no giveaway suggestion")
+	}
+	w.ok(owner, "/giveaway end", obj{"giveaway": 2})
+	w.posted(general, "No one entered")
+
+	w.ok(owner, "/giveaway start", obj{"prize": "Hat", "duration": "1h", "winners": 2})
+	for _, p := range []*person{member, other, owner} {
+		w.clickOK(p, "Enter")
+	}
+	msg, _ := w.control("/giveaway-enter/3")
+	w.mu.Lock()
+	w.messages = slices.DeleteFunc(w.messages, func(m obj) bool { return m["id"] == msg["id"] })
+	w.mu.Unlock()
+	w.due("giveaways.end") // the winners are announced even though the giveaway's message is gone
+	w.posted(general, "You won **Hat**")
+	var winners string
+	if err := w.app.DB.QueryRow(`SELECT winner_ids FROM giveaways WHERE id = 3`).Scan(&winners); err != nil {
+		w.t.Fatal(err)
+	}
+	for _, p := range []*person{member, other, owner} {
+		if strings.Contains(winners, p.id.String()) {
+			w.ok(owner, "/giveaway reroll", obj{"giveaway": 3, "replace": p})
+			break
+		}
+	}
+}
+
+func testReminders(w *world) {
+	w.ok(member, "/remind me", obj{"when": "1m", "text": "stretch"})
+	w.ok(member, "/remind me", obj{"when": "2m", "text": "private one", "dm": true})
+	w.refused(w.run(member, general, "/remind me", obj{"when": "yesterday", "text": "x"}), "")
+	w.says(w.ok(member, "/remind list", nil), "stretch")
+	if s := w.ok(owner, "/remind list", nil); strings.Contains(s, "stretch") {
+		w.t.Error("someone else's reminders are listed")
+	}
+	w.due("reminders.fire")
+	w.posted(general, "stretch")
+	w.ok(member, "/remind me", obj{"when": "1h", "text": "later"})
+	got := w.complete(member, "/remind cancel", "id", "")
+	if len(got) != 1 {
+		w.t.Fatalf("reminder suggestions = %v", got)
+	}
+	id := got[0].(obj)["value"]
+	w.refused(w.run(owner, general, "/remind cancel", obj{"id": id}), "")
+	w.ok(member, "/remind cancel", obj{"id": id})
+}
+
+func testTickets(w *world) {
+	w.refused(w.run(member, support, "/ticket panel", nil), "Manage Server")
+	w.okIn(owner, support, "/ticket panel", nil)
+	w.says(w.clickOK(member, "Open a ticket"), "Your ticket is open")
+	w.refused(w.click(member, "Open a ticket"), "already have an open ticket")
+	msg, _ := w.control("Close ticket")
+	thread := msg["channel_id"].(snowflake.ID)
+	w.refused(w.run(owner, general, "/ticket close", nil), "inside an open ticket")
+	w.okIn(member, thread, "/ticket add", obj{"user": owner})
+	w.refused(w.run(other, thread, "/ticket add", obj{"user": other}), "opener or support staff")
+	w.refused(w.click(other, "Close ticket"), "opener or support staff")
+	w.clickOK(member, "Close ticket")
+	w.posted(modLog, "Ticket #1 closed")
+	if w.channels[thread]["locked"] != true {
+		w.t.Error("the thread isn't locked")
+	}
+
+	w.clickOK(member, "Open a ticket")
+	msg, _ = w.control("/ticket-close/2")
+	thread = msg["channel_id"].(snowflake.ID)
+	w.mu.Lock()
+	delete(w.channels, thread) // someone deletes the thread
+	w.mu.Unlock()
+	w.says(w.clickOK(member, "Open a ticket"), "Your ticket is open")
+	msg, _ = w.control("/ticket-close/3")
+	w.okIn(owner, msg["channel_id"].(snowflake.ID), "/ticket close", obj{"reason": "done"})
+}
+
+func testBirthdays(w *world) {
+	// A server timezone where it is already past 09:00, so the announcement is due.
+	zone := "Pacific/Kiritimati"
+	if time.Now().UTC().Add(14*time.Hour).Hour() < 9 {
+		zone = "UTC"
+		if time.Now().UTC().Hour() < 9 {
+			zone = "Pacific/Pago_Pago"
+		}
+	}
+	w.ok(owner, "/config timezone", obj{"timezone": zone})
+	cfg := w.settings()
+	now := time.Now().In(cfg.Loc())
+	w.refused(w.run(member, general, "/birthday set", obj{"month": 2, "day": 30}), "doesn't exist")
+	w.ok(member, "/birthday set", obj{"month": int(now.Month()), "day": now.Day()})
+	w.says(w.ok(member, "/birthday upcoming", nil), "today")
+	for _, m := range w.mods {
+		if s, ok := m.(interface{ Start() error }); ok {
+			if err := s.Start(); err != nil {
+				w.t.Fatal(err)
+			}
+		}
+	}
+	w.due("birthdays.tick")
+	w.posted(system, "irthday")
+	if !slices.Contains(member.roles, blue) {
+		w.t.Error("no birthday role")
+	}
+	said := len(w.inChannel(system))
+	w.due("birthdays.tick")
+	if n := len(w.inChannel(system)); n != said {
+		w.t.Error("announced twice")
+	}
+	w.due("birthdays.unrole")
+	if slices.Contains(member.roles, blue) {
+		w.t.Error("the birthday role stayed")
+	}
+	w.ok(member, "/birthday remove", nil)
+}
+
+func testRest(w *world) {
+	w.ok(owner, "/poll", obj{"question": "Lunch?", "options": "Pizza | Tacos | Sushi", "hours": 1})
+	w.refused(w.run(owner, general, "/poll", obj{"question": "Lunch?", "options": "Only"}), "")
+	w.says(w.ok(member, "/ask", obj{"question": "Capital of France?"}), "Paris")
+	w.refused(w.run(member, general, "/ask", obj{"question": "Again?"}), "wait")
+	w.chat(member, general, "some chat")
+	w.says(w.ok(owner, "/summarize", nil), "Paris")
+
+	w.channels[99] = obj{"id": snowflake.ID(99), "type": 1}
+	if err := w.send(owner, 99, 4, w.options("/request", obj{"title": "matrix"}, "title"), nil); err != nil || len(w.choices) != 1 {
+		w.t.Errorf("/request suggestions: %v, %v", w.choices, err)
+	}
+	w.okIn(owner, 99, "/request", obj{"title": "movie:603"})
+	w.refused(w.run(member, 99, "/request", obj{"title": "movie:603"}), "aren't allowed")
+}
