@@ -405,15 +405,64 @@ func (p *Player) Seek(pos time.Duration) error {
 func (p *Player) SetVolume(v int) {
 	p.mu.Lock()
 	p.volume = v
-	t := p.current
+	t, old := p.current, p.stream
 	pos := p.positionLocked()
 	p.mu.Unlock()
-	if t != nil {
-		if t.Live {
-			pos = 0 // seeking means discarding audio up to pos, which would take that long again
-		}
-		// Volume is applied by ffmpeg, so restart the stream at the current position.
+	switch {
+	case t == nil:
+	case t.Live:
+		go p.play(t, 0) // seeking means discarding audio up to pos, which would take that long again
+	case old == nil:
 		go p.play(t, pos)
+	default:
+		go p.changeVolume(t, old, pos, v)
+	}
+}
+
+const (
+	swapAt      = 25 // frames that must be ready before changing streams, half a second
+	swapTimeout = 30 * time.Second
+)
+
+// changeVolume starts t again with volume v, because ffmpeg applies it, and lets the old stream play until the new one
+// has caught up with it: loading takes seconds.
+func (p *Player) changeVolume(t *Track, old *audioStream, from time.Duration, v int) {
+	s, err := p.m.openStream(p.ctx, t.Playable, from, v)
+	if err != nil {
+		go p.play(t, from) // tries again, and reports it
+		return
+	}
+	p.mu.Lock()
+	p.dropReadyLocked() // the next song has the old volume
+	p.mu.Unlock()
+	tick := time.NewTicker(frameLength)
+	defer tick.Stop()
+	for deadline := time.Now().Add(swapTimeout); ; <-tick.C {
+		p.mu.Lock()
+		if p.destroyed || p.stream != old || p.volume != v { // the song ended, was skipped or sought, or the volume changed again
+			p.mu.Unlock()
+			s.Close()
+			return
+		}
+		pos := p.positionLocked()
+		for from < pos && len(s.frames) > 0 { // what the old stream has played meanwhile
+			if _, ok := <-s.frames; !ok {
+				break
+			}
+			from += frameLength
+		}
+		if from >= pos && len(s.frames) >= swapAt {
+			p.stream, p.frames, p.offset = s, 0, from
+			p.mu.Unlock()
+			old.Close()
+			return
+		}
+		p.mu.Unlock()
+		if time.Now().After(deadline) {
+			s.Close()
+			go p.play(t, pos)
+			return
+		}
 	}
 }
 

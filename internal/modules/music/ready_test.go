@@ -23,7 +23,7 @@ func TestNextSongIsReady(t *testing.T) {
 	}{
 		{"nothing changes", func(*Player) {}, "A100! B100", "B", 0},
 		{"another song is moved up", func(p *Player) { _, _, _ = p.Move(2, 1) }, "A100! B100 C100", "C", 1},
-		{"volume", func(p *Player) { p.SetVolume(50) }, "A100! B100 A50! B50", "B", 1},
+		{"volume", func(p *Player) { p.SetVolume(50) }, "A100! B100 A50 B50", "B", 1},
 		{"queue cleared", func(p *Player) { p.Clear() }, "A100! B100", "", 1},
 		{"song loops", func(p *Player) { p.SetLoop(LoopTrack) }, "A100! B100 A100", "A", 1},
 		{"seek in a loop", func(p *Player) {
