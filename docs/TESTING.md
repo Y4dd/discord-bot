@@ -236,6 +236,8 @@ Leave it open to everyone for the rest of this section so the member can help te
   and is still playing 3 minutes later (the old session's timers don't end it).
 - [ ] 5.90 `/play` from one text channel, then from another, and skip a few times quickly → only one now-playing message is left.
 - [ ] 5.89a `/play` a private or age-restricted video → "that's only available to people who are signed in there". An offline Twitch channel → "not currently live". No raw `ERROR: [site]` text.
+- [ ] 5.89b Queue two YouTube songs and `/seek` to 30 seconds before the end of the first → the second starts with no noticeable silence.
+  Do it again, but `/queue move` another song to the front in the last 15 seconds → that one plays.
 - [ ] 5.90a A song whose download breaks off partway continues from the same spot after a short gap (hard to cause by hand; the log says "stream broke off, resuming").
 - [ ] 5.90b Queue a YouTube playlist that has private or deleted videos → they are left out.
 - [ ] 5.90c `/play` a YouTube channel link → its videos are queued by name. Playing an artist's page with albums plays one song per entry, never a whole album as one.

@@ -70,6 +70,15 @@ type Player struct {
 	aloneTimer  *time.Timer
 	destroyed   bool
 	fails       int // songs in a row that failed
+	ready       *readySong
+}
+
+// readySong is the next song, loaded before the current one ends: that takes about 8 seconds on YouTube.
+type readySong struct {
+	track  *Track
+	volume int
+	at     time.Time
+	stream *audioStream // nil while it is starting, or if that failed
 }
 
 var _ voice.OpusFrameProvider = (*Player)(nil)
@@ -97,6 +106,7 @@ func (p *Player) ProvideOpusFrame() ([]byte, error) {
 		p.mu.Lock()
 		if p.stream == s {
 			p.frames++
+			p.loadNextLocked()
 		}
 		p.mu.Unlock()
 		return frame, nil
@@ -190,6 +200,7 @@ func (p *Player) advance(prev *Track, why outcome) {
 	p.paused, p.frames, p.offset = false, 0, 0 // a volume change while next is starting would begin it where prev was
 	if next == nil {
 		p.loading = false // a skip may have discarded a track that was still starting
+		p.dropReadyLocked()
 	}
 	p.mu.Unlock()
 
@@ -217,6 +228,11 @@ func (p *Player) play(t *Track, seek time.Duration) {
 	p.stream = nil
 	p.loading = true
 	volume := p.volume
+	var s *audioStream
+	if r := p.ready; r != nil && r.track == t && r.volume == volume && seek == 0 && time.Since(r.at) < maxReadyAge {
+		s, r.stream = r.stream, nil
+	}
+	p.dropReadyLocked()
 	p.stopTimer(&p.idleTimer)
 	p.mu.Unlock()
 	if old != nil {
@@ -224,7 +240,10 @@ func (p *Player) play(t *Track, seek time.Duration) {
 	}
 
 	// Download/decoding failures surface asynchronously through onStreamEnd.
-	s, err := p.m.openStream(p.ctx, t.Playable, seek, volume)
+	var err error
+	if s == nil {
+		s, err = p.m.openStream(p.ctx, t.Playable, seek, volume)
+	}
 	if err != nil {
 		p.mu.Lock()
 		stale := gen != p.gen || p.destroyed
@@ -252,6 +271,63 @@ func (p *Player) play(t *Track, seek time.Duration) {
 	} else {
 		p.refreshNowPlaying()
 	}
+}
+
+const (
+	loadAhead = 20 * time.Second
+	// maxReadyAge is when a loaded song is loaded again instead: its download stalls until it plays, and sites hang up on that.
+	maxReadyAge = time.Minute
+)
+
+// upNextLocked is the track that plays when the current one ends, or nil.
+func (p *Player) upNextLocked() *Track {
+	switch {
+	case p.loop == LoopTrack || p.loop == LoopQueue && len(p.queue) == 0:
+		return p.current
+	case len(p.queue) > 0:
+		return p.queue[0]
+	}
+	return nil
+}
+
+// loadNextLocked starts loading the next song when the current one is about to end, or another one if the queue has changed since.
+func (p *Player) loadNextLocked() {
+	if p.current == nil || p.current.Live || p.current.Duration == 0 || p.current.Duration-p.positionLocked() > loadAhead {
+		return
+	}
+	t := p.upNextLocked()
+	if t != nil && t.Live {
+		t = nil // it would start with what was said a while ago
+	}
+	if p.ready == nil && t == nil || p.ready != nil && p.ready.track == t {
+		return
+	}
+	p.dropReadyLocked()
+	if t == nil {
+		return
+	}
+	r := &readySong{track: t, volume: p.volume, at: time.Now()}
+	p.ready = r
+	go func() {
+		s, err := p.m.openStream(p.ctx, t.Playable, 0, r.volume)
+		if err != nil {
+			return // play tries again, and reports it
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.ready != r {
+			s.Close()
+			return
+		}
+		r.stream = s
+	}()
+}
+
+func (p *Player) dropReadyLocked() {
+	if p.ready != nil && p.ready.stream != nil {
+		p.ready.stream.Close()
+	}
+	p.ready = nil
 }
 
 // Enqueue adds as many of tracks as fit and starts playback if idle.
@@ -478,6 +554,7 @@ func (p *Player) shutdown() {
 	p.gen++
 	old := p.stream
 	p.stream, p.current, p.queue = nil, nil, nil
+	p.dropReadyLocked()
 	p.stopTimer(&p.idleTimer)
 	p.stopTimer(&p.aloneTimer)
 	p.mu.Unlock()
