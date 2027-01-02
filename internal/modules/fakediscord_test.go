@@ -306,7 +306,10 @@ func (w *world) RoundTrip(r *http.Request) (*http.Response, error) {
 	defer w.mu.Unlock()
 	path := strings.Trim(strings.SplitN(r.URL.Path, "/", 4)[3], "/") // drop /api/vN
 	w.calls = append(w.calls, r.Method+" "+path)
-	status, reply := w.serve(r, strings.Split(path, "/"), body, files)
+	status, reply := 400, any(obj{"code": 50035, "message": "Invalid Form Body"})
+	if !refusesEmoji(body) {
+		status, reply = w.serve(r, strings.Split(path, "/"), body, files)
+	}
 	res := &http.Response{StatusCode: status, Status: http.StatusText(status), Request: r, Header: http.Header{"Content-Type": {"application/json"}}, Body: http.NoBody}
 	if reply != nil {
 		res.Body = io.NopCloser(bytes.NewReader(encode(reply)))
@@ -423,16 +426,21 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		maps.Copy(ev, body)
 		w.native[fmt.Sprint(ev["id"])] = ev
 		return 200, ev
-	case "PATCH guilds scheduled-events 4", "DELETE guilds scheduled-events 4":
+	case "GET guilds scheduled-events 4", "PATCH guilds scheduled-events 4", "DELETE guilds scheduled-events 4":
 		ev := w.native[p[3]]
 		if ev == nil {
 			return missing(10070)
 		}
 		if r.Method == "DELETE" {
-			delete(w.native, p[3])
+			w.removeEvent(p[3])
 			return 204, nil
 		}
-		maps.Copy(ev, body)
+		if r.Method == "PATCH" {
+			if body["scheduled_start_time"] != nil && ev["status"] != 1 {
+				w.t.Error("Discord refuses to move an event that has started")
+			}
+			w.changeEvent(p[3], body)
+		}
 		return 200, ev
 	case "PATCH webhooks token 5", "GET webhooks token 5", "DELETE webhooks token 5": // an interaction's response
 		i := len(w.messages) - 1
@@ -457,6 +465,27 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 	}
 	w.t.Errorf("the fake Discord doesn't know %s %s", r.Method, strings.Join(p, "/"))
 	return 500, obj{"message": "unknown route"}
+}
+
+// changeEvent and removeEvent change a Discord event and tell the bot, whoever did it.
+func (w *world) changeEvent(id string, body obj) {
+	maps.Copy(w.native[id], body)
+	ev := w.event(id)
+	go w.client.EventManager.DispatchEvent(&events.GuildScheduledEventUpdate{GenericGuildScheduledEvent: ev})
+}
+
+func (w *world) removeEvent(id string) {
+	ev := w.event(id)
+	delete(w.native, id)
+	go w.client.EventManager.DispatchEvent(&events.GuildScheduledEventDelete{GenericGuildScheduledEvent: ev})
+}
+
+func (w *world) event(id string) *events.GenericGuildScheduledEvent {
+	ev := &events.GenericGuildScheduledEvent{GenericEvent: events.NewGenericEvent(w.client, 0, 0)}
+	if err := json.Unmarshal(encode(w.native[id]), &ev.GuildScheduled); err != nil {
+		w.t.Error(err)
+	}
+	return ev
 }
 
 func (p *person) json() obj {
@@ -487,6 +516,13 @@ func (w *world) limit(what, s string, most int) {
 
 func text(o obj, key string) string { s, _ := o[key].(string); return s }
 func list(o obj, key string) []any  { l, _ := o[key].([]any); return l }
+
+// unusable is an emoji the bot can't use, such as a deleted one.
+const unusable = "<:gone:4040>"
+
+func refusesEmoji(body obj) bool {
+	return strings.Contains(string(encode(body["components"])), `"id":"4040"`)
+}
 
 func (w *world) checkMessage(m obj, create bool, files int) {
 	w.t.Helper()
@@ -596,11 +632,14 @@ func (w *world) send(who *person, channel snowflake.ID, typ int, data obj, messa
 			if w.replied {
 				return &rest.Error{Message: "already acknowledged"}
 			}
-			w.replied = true
 			var body obj
 			if data != nil {
 				body = plain(data)
 			}
+			if refusesEmoji(body) {
+				return &rest.Error{Response: &http.Response{StatusCode: 400}, Code: 50035, Message: "Invalid Form Body"}
+			}
+			w.replied = true
 			w.respond(kind, body, channel, message)
 			if kind == discord.InteractionResponseTypeAutocompleteResult || strings.Contains(string(encode(body)), `"title":"Couldn't `) {
 				w.errors++

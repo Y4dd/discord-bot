@@ -29,6 +29,7 @@ type Series struct {
 	TZ              string
 	DTStart         time.Time
 	NextStart       time.Time
+	Slot            time.Time // when the rule puts this occurrence; NextStart differs if someone moved it in Discord
 	DiscordEventID  snowflake.ID
 	AnnounceChannel snowflake.ID
 	PingRole        snowflake.ID
@@ -54,13 +55,14 @@ type Store struct{ db *sql.DB }
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
 func (st *Store) Create(ctx context.Context, s *Series) error {
+	s.Slot = s.NextStart
 	res, err := st.db.ExecContext(ctx,
 		`INSERT INTO event_series (guild_id, name, description, channel_id, location, duration_s, rrule, tz, dtstart,
-		   next_start, discord_event_id, announce_channel_id, ping_role_id, reminders, creator_id, status, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   next_start, discord_event_id, announce_channel_id, ping_role_id, reminders, creator_id, status, created_at, slot)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		int64(s.GuildID), s.Name, s.Description, int64(s.ChannelID), s.Location, int64(s.Duration.Seconds()), s.RRule, s.TZ,
 		s.DTStart.Unix(), s.NextStart.Unix(), int64(s.DiscordEventID), int64(s.AnnounceChannel), int64(s.PingRole),
-		joinInts(s.Reminders), int64(s.CreatorID), StatusActive, time.Now().Unix())
+		joinInts(s.Reminders), int64(s.CreatorID), StatusActive, time.Now().Unix(), s.Slot.Unix())
 	if err != nil {
 		return err
 	}
@@ -71,9 +73,9 @@ func (st *Store) Create(ctx context.Context, s *Series) error {
 
 func (st *Store) Save(ctx context.Context, s *Series) error {
 	_, err := st.db.ExecContext(ctx,
-		`UPDATE event_series SET name = ?, description = ?, channel_id = ?, location = ?, duration_s = ?, next_start = ?,
+		`UPDATE event_series SET name = ?, description = ?, channel_id = ?, location = ?, duration_s = ?, rrule = ?, dtstart = ?, next_start = ?, slot = ?,
 		   discord_event_id = ?, ping_role_id = ?, reminders = ?, status = ? WHERE id = ?`,
-		s.Name, s.Description, int64(s.ChannelID), s.Location, int64(s.Duration.Seconds()), s.NextStart.Unix(),
+		s.Name, s.Description, int64(s.ChannelID), s.Location, int64(s.Duration.Seconds()), s.RRule, s.DTStart.Unix(), s.NextStart.Unix(), s.Slot.Unix(),
 		int64(s.DiscordEventID), int64(s.PingRole), joinInts(s.Reminders), s.Status, s.ID)
 	return err
 }
@@ -84,6 +86,22 @@ func (st *Store) Get(ctx context.Context, id int64) (*Series, error) {
 		return nil, err
 	}
 	return &list[0], nil
+}
+
+// ByDiscordEvent finds the active series whose current occurrence is the given Discord event.
+func (st *Store) ByDiscordEvent(ctx context.Context, guildID, eventID snowflake.ID) (*Series, error) {
+	list, err := st.query(ctx, ` WHERE guild_id = ? AND discord_event_id = ? AND status = 'active'`, int64(guildID), int64(eventID))
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	return &list[0], nil
+}
+
+// MoveRSVPs keeps everyone's answer when an occurrence gets a new start time.
+func (st *Store) MoveRSVPs(ctx context.Context, seriesID int64, from, to time.Time) error {
+	_, err := st.db.ExecContext(ctx, `UPDATE OR REPLACE event_rsvps SET occurrence = ? WHERE series_id = ? AND occurrence = ?`,
+		to.Unix(), seriesID, from.Unix())
+	return err
 }
 
 // GetInGuild loads a series only if it belongs to guildID.
@@ -132,7 +150,7 @@ func (st *Store) RSVPs(ctx context.Context, seriesID int64, occurrence time.Time
 func (st *Store) query(ctx context.Context, where string, args ...any) ([]Series, error) {
 	rows, err := st.db.QueryContext(ctx,
 		`SELECT id, guild_id, name, description, channel_id, location, duration_s, rrule, tz, dtstart, next_start,
-		   discord_event_id, announce_channel_id, ping_role_id, reminders, creator_id, status FROM event_series`+where, args...)
+		   discord_event_id, announce_channel_id, ping_role_id, reminders, creator_id, status, slot FROM event_series`+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -142,17 +160,17 @@ func (st *Store) query(ctx context.Context, where string, args ...any) ([]Series
 		var (
 			s                                      Series
 			guild, channel, devent, announce, role int64
-			creator, dur, dtstart, next            int64
+			creator, dur, dtstart, next, slot      int64
 			reminders                              string
 		)
 		if err := rows.Scan(&s.ID, &guild, &s.Name, &s.Description, &channel, &s.Location, &dur, &s.RRule, &s.TZ,
-			&dtstart, &next, &devent, &announce, &role, &reminders, &creator, &s.Status); err != nil {
+			&dtstart, &next, &devent, &announce, &role, &reminders, &creator, &s.Status, &slot); err != nil {
 			return nil, err
 		}
 		s.GuildID, s.ChannelID, s.DiscordEventID = snowflake.ID(guild), snowflake.ID(channel), snowflake.ID(devent)
 		s.AnnounceChannel, s.PingRole, s.CreatorID = snowflake.ID(announce), snowflake.ID(role), snowflake.ID(creator)
 		s.Duration = time.Duration(dur) * time.Second
-		s.DTStart, s.NextStart = time.Unix(dtstart, 0), time.Unix(next, 0)
+		s.DTStart, s.NextStart, s.Slot = time.Unix(dtstart, 0), time.Unix(next, 0), time.Unix(slot, 0)
 		s.Reminders = parseInts(reminders)
 		out = append(out, s)
 	}

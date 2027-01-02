@@ -103,6 +103,7 @@ func (m *Module) Register(r handler.Router) {
 	})
 	r.ButtonComponent("/role-toggle/{panel}/{role}", m.toggle)
 	r.SelectMenuComponent("/role-select/{panel}", m.selectRoles)
+	r.ButtonComponent("/role-choose/{panel}", m.choose)
 }
 
 // ---- storage ----
@@ -137,6 +138,10 @@ func (m *Module) load(ctx context.Context, guildID snowflake.ID, id int64) (*pan
 	return p, rows.Err()
 }
 
+// private reports that members choose in a menu only they see. A menu in the panel itself can't show which roles
+// a member has, and would take away all they don't pick again.
+func (p *panel) private() bool { return p.Style == "dropdown" && !p.Exclusive }
+
 func (p *panel) message() (discord.Embed, []discord.LayoutComponent) {
 	desc := p.Description
 	if len(p.Options) == 0 {
@@ -149,24 +154,14 @@ func (p *panel) message() (discord.Embed, []discord.LayoutComponent) {
 	if len(p.Options) == 0 {
 		return embed, nil
 	}
+	if p.private() {
+		return embed, []discord.LayoutComponent{discord.NewActionRow(discord.NewPrimaryButton("Choose your roles", fmt.Sprintf("/role-choose/%d", p.ID)))}
+	}
 	if p.Style == "dropdown" {
-		opts := make([]discord.StringSelectMenuOption, len(p.Options))
-		for i, o := range p.Options {
-			opts[i] = discord.NewStringSelectMenuOption(o.Label, o.RoleID.String())
-			if e, ok := app.ParseEmoji(o.Emoji); ok {
-				opts[i] = opts[i].WithEmoji(*e)
-			}
-		}
-		maxValues := len(opts)
-		if p.Exclusive {
-			maxValues = 1
-		}
-		menu := discord.NewStringSelectMenu(fmt.Sprintf("/role-select/%d", p.ID), "Choose your roles…", opts...).
-			WithMinValues(0).WithMaxValues(maxValues)
-		return embed, []discord.LayoutComponent{discord.NewActionRow(menu)}
+		return embed, []discord.LayoutComponent{discord.NewActionRow(p.menu(nil))}
 	}
 	var rows []discord.LayoutComponent
-	var row []discord.InteractiveComponent
+	var row []discord.ActionRowSubComponent
 	for _, o := range p.Options {
 		b := discord.NewSecondaryButton(o.Label, fmt.Sprintf("/role-toggle/%d/%d", p.ID, o.RoleID))
 		if e, ok := app.ParseEmoji(o.Emoji); ok {
@@ -184,9 +179,32 @@ func (p *panel) message() (discord.Embed, []discord.LayoutComponent) {
 	return embed, rows
 }
 
+// menu lists the panel's roles, with has already selected.
+func (p *panel) menu(has []snowflake.ID) discord.StringSelectMenuComponent {
+	opts := make([]discord.StringSelectMenuOption, len(p.Options))
+	for i, o := range p.Options {
+		opts[i] = discord.NewStringSelectMenuOption(o.Label, o.RoleID.String())
+		if e, ok := app.ParseEmoji(o.Emoji); ok {
+			opts[i] = opts[i].WithEmoji(*e)
+		}
+		opts[i] = opts[i].WithDefault(slices.Contains(has, o.RoleID))
+	}
+	maxValues := len(opts)
+	if p.Exclusive {
+		maxValues = 1
+	}
+	return discord.NewStringSelectMenu(fmt.Sprintf("/role-select/%d", p.ID), "Choose your roles…", opts...).
+		WithMinValues(0).WithMaxValues(maxValues)
+}
+
 // refresh re-renders the panel message after a change.
 func (m *Module) refresh(p *panel) error {
-	embed, components := p.message()
+	_, components := p.message()
+	return m.update(p, components)
+}
+
+func (m *Module) update(p *panel, components []discord.LayoutComponent) error {
+	embed, _ := p.message()
 	_, err := m.app.Client.Rest.UpdateMessage(p.ChannelID, p.MessageID, discord.MessageUpdate{
 		Embeds: &[]discord.Embed{embed}, Components: &components,
 	})
@@ -254,6 +272,14 @@ func (m *Module) add(d discord.SlashCommandInteractionData, e *handler.CommandEv
 		i = len(p.Options) - 1
 	}
 	p.Options[i].Label, p.Options[i].Emoji = label, emoji
+	if p.private() && emoji != "" {
+		// The panel is only a button, so show the new option for a moment to let Discord check its emoji.
+		check := *p
+		check.Options = p.Options[i : i+1]
+		if err := m.update(p, []discord.LayoutComponent{discord.NewActionRow(check.menu(nil))}); err != nil {
+			return err
+		}
+	}
 	// Update the message before saving: if Discord refuses it (say, an emoji the bot can't use), a saved
 	// option would make every later change to this panel fail too.
 	if err := m.refresh(p); err != nil {
@@ -367,6 +393,37 @@ func (m *Module) toggle(_ discord.ButtonInteractionData, e *handler.ComponentEve
 	return e.CreateMessage(app.Ephemeral("Gave you %s.", discord.RoleMention(roleID)))
 }
 
+// choose shows a member the panel's roles privately, with the ones they have selected.
+func (m *Module) choose(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
+	id, _ := strconv.ParseInt(e.Vars["panel"], 10, 64)
+	p, err := m.load(e.Ctx, *e.GuildID(), id)
+	if err != nil {
+		return err
+	}
+	if len(p.Options) == 0 {
+		return app.Errorf("This panel has no roles any more.")
+	}
+	return m.offer(e, p)
+}
+
+func (m *Module) offer(e *handler.ComponentEvent, p *panel) error {
+	send := func() error {
+		return e.CreateMessage(discord.MessageCreate{
+			Content:    "Select the roles you want. Ones you unselect are removed.",
+			Components: []discord.LayoutComponent{discord.NewActionRow(p.menu(e.Member().RoleIDs))},
+			Flags:      discord.MessageFlagEphemeral,
+		})
+	}
+	err := send()
+	if app.IsInvalid(err) { // an emoji was deleted, or is from a server the bot isn't in
+		for i := range p.Options {
+			p.Options[i].Emoji = ""
+		}
+		err = send()
+	}
+	return err
+}
+
 func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.ComponentEvent) error {
 	sel, ok := d.(discord.StringSelectMenuInteractionData)
 	if !ok {
@@ -376,6 +433,13 @@ func (m *Module) selectRoles(d discord.SelectMenuInteractionData, e *handler.Com
 	p, err := m.load(e.Ctx, *e.GuildID(), panelID)
 	if err != nil {
 		return err
+	}
+	if !p.Exclusive && !e.Message.Flags.Has(discord.MessageFlagEphemeral) {
+		// A panel from before choosing was private: bring it up to date, and ask again with the current roles selected.
+		if err := m.refresh(p); err != nil {
+			return err
+		}
+		return m.offer(e, p)
 	}
 	chosen := map[snowflake.ID]bool{}
 	for _, v := range sel.Values {

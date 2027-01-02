@@ -2,6 +2,7 @@ package modules
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/Y4dd/jester/internal/guildcfg"
+	botevents "github.com/Y4dd/jester/internal/modules/events"
 )
 
 const basic = discord.PermissionViewChannel | discord.PermissionSendMessages | discord.PermissionReadMessageHistory
@@ -31,7 +33,7 @@ func TestEndToEnd(t *testing.T) {
 		run  func(*world)
 	}{
 		{"setup", testSetup}, {"config", testConfig}, {"moderation", testModeration}, {"onboarding", testOnboarding},
-		{"roles", testRoles}, {"leveling", testLeveling}, {"events", testEvents}, {"music", testMusic}, {"playlists", testPlaylists},
+		{"roles", testRoles}, {"leveling", testLeveling}, {"events", testEvents}, {"event changes", testEventChanges}, {"music", testMusic}, {"playlists", testPlaylists},
 		{"starboard", testStarboard}, {"giveaways", testGiveaways}, {"reminders", testReminders}, {"tickets", testTickets},
 		{"birthdays", testBirthdays}, {"rest", testRest},
 	} {
@@ -165,6 +167,9 @@ func testModeration(w *world) {
 	for i := range 6 {
 		w.store(general, obj{"content": fmt.Sprint("m", i)}, []snowflake.ID{member.id, other.id}[i%2])
 	}
+	for range 150 { // theirs are further back than one page of messages
+		w.store(general, obj{"content": "chatter"}, other.id)
+	}
 	w.ok(owner, "/purge", obj{"amount": 50, "user": member})
 	for _, m := range w.inChannel(general) {
 		if a, _ := m["author"].(obj); a["id"] == member.id {
@@ -229,6 +234,27 @@ func testRoles(w *world) {
 	if got := w.complete(owner, "/rolepanel delete", "panel", ""); len(got) != 2 {
 		w.t.Errorf("panel suggestions = %v", got)
 	}
+	w.ok(owner, "/rolepanel create", obj{"title": "Any", "style": "dropdown"})
+	w.ok(owner, "/rolepanel add", obj{"panel": 3, "role": red})
+	w.ok(owner, "/rolepanel add", obj{"panel": 3, "role": blue})
+	w.says(w.clickOK(member, "/role-choose/3"), `"default":true`) // blue, which the member has
+	w.refused(w.run(owner, general, "/rolepanel add", obj{"panel": 3, "role": red, "emoji": unusable}), "Invalid Form Body")
+	if _, err := w.app.DB.Exec(`UPDATE role_panel_options SET emoji = ? WHERE panel_id = 3 AND role_id = ?`, unusable, int64(red)); err != nil {
+		w.t.Fatal(err) // the emoji was deleted later
+	}
+	w.says(w.clickOK(member, "/role-choose/3"), "Red")
+	w.ok(owner, "/rolepanel add", obj{"panel": 3, "role": red, "emoji": "🔴"})
+	w.clickOK(member, "/role-choose/3")
+	w.clickOK(member, "/role-select/3", red.String(), blue.String())
+	panel := w.inChannel(general)[slices.IndexFunc(w.inChannel(general), func(m obj) bool { return strings.Contains(string(encode(m)), "panel #3") })]
+	old := obj{"custom_id": "/role-select/3", "component_type": 3, "values": []any{red.String()}}
+	if err := w.send(member, general, 3, old, panel); err != nil { // the menu panels had before
+		w.t.Error(err)
+	}
+	if len(member.roles) != 2 {
+		w.t.Errorf("roles after choosing both = %v", member.roles)
+	}
+	w.ok(owner, "/rolepanel delete", obj{"panel": 3})
 	w.ok(owner, "/rolepanel delete", obj{"panel": 1})
 	w.ok(owner, "/rolepanel delete", obj{"panel": 2})
 	member.roles = nil
@@ -270,6 +296,9 @@ func testLeveling(w *world) {
 	w.clickOK(member, "Previous")
 	w.ok(owner, "/xp", obj{"user": member, "amount": -100000})
 	w.says(w.ok(member, "/rank", nil), "0")
+	if slices.Contains(member.roles, reward) {
+		w.t.Error("the reward role stayed below its level")
+	}
 }
 
 func testEvents(w *world) {
@@ -307,6 +336,8 @@ func testEvents(w *world) {
 	w.posted(general, "<@12>")
 	w.due("events.start")
 	native := func() (out []obj) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
 		for _, e := range w.native {
 			out = append(out, e)
 		}
@@ -317,8 +348,8 @@ func testEvents(w *world) {
 	}
 	before, _ := w.control("/going")
 	w.due("events.end")
-	if len(w.native) != 2 {
-		w.t.Errorf("no new Discord event for the next day: %v", w.native)
+	if e := native(); len(e) != 2 {
+		w.t.Errorf("no new Discord event for the next day: %v", e)
 	}
 	if err := w.send(member, general, 3, obj{"custom_id": before["components"].([]any)[0].(obj)["components"].([]any)[0].(obj)["custom_id"], "component_type": 2}, before); err == nil {
 		w.t.Error("RSVP to a past occurrence was accepted")
@@ -327,6 +358,126 @@ func testEvents(w *world) {
 	w.ok(owner, "/event cancel", obj{"event": 1, "scope": "series"})
 	w.ok(owner, "/event list", nil)
 	w.refused(w.run(owner, general, "/event info", obj{"event": 999}), "")
+}
+
+// testEventChanges moves and deletes events, with /event edit and in Discord itself.
+func testEventChanges(w *world) {
+	store := botevents.NewStore(w.app.DB)
+	series := func() *botevents.Series {
+		w.t.Helper()
+		s, err := store.Get(w.t.Context(), 2)
+		if err != nil || s == nil {
+			w.t.Fatalf("series: %v, %v", s, err)
+		}
+		return s
+	}
+	going := func() int {
+		r, err := store.RSVPs(w.t.Context(), 2, series().NextStart)
+		if err != nil {
+			w.t.Error(err)
+		}
+		return len(r["going"])
+	}
+	day := time.Now().UTC().AddDate(0, 0, 10).Truncate(24 * time.Hour).Add(19 * time.Hour)
+	at := func(t time.Time) string { return t.Format("2006-01-02 15:04") }
+	if err := w.run(owner, general, "/event create", obj{"channel": lounge}); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := w.submit(owner, obj{"title": "Game night", "start": at(day), "duration": "2h", "repeat": "weekly"}); err != nil {
+		w.t.Fatal(err)
+	}
+	w.clickOK(member, "/going")
+
+	w.refused(w.run(owner, general, "/event edit", obj{"event": 2, "start": "2020-01-01 10:00"}), "future")
+	w.refused(w.run(owner, general, "/event edit", obj{"event": 2, "location": "x"}), "external")
+	w.says(w.ok(owner, "/event edit", obj{"event": 2, "start": at(day.Add(time.Hour))}), "moved from")
+	if s := series(); !s.NextStart.Equal(day.Add(time.Hour)) || !s.DTStart.Equal(s.NextStart) || going() != 1 {
+		w.t.Errorf("after a new start: %+v, %d going", s, going())
+	}
+	w.clickOK(other, "/going") // the buttons on the new message work
+	w.ok(owner, "/event edit", obj{"event": 2, "repeat": "daily", "channel": lounge})
+	if s := series(); s.RRule != "FREQ=DAILY" || going() != 2 {
+		w.t.Errorf("after a new repeat: %+v", s)
+	}
+	w.ok(owner, "/event edit", obj{"event": 2, "repeat": "weekly", "start": at(day)})
+
+	// Someone drags it to the day before in Discord, back, and there again. Its original day must not become an
+	// extra occurrence, and the one a week later must not be lost.
+	id := series().DiscordEventID.String()
+	for _, start := range []time.Time{day.AddDate(0, 0, -1), day, day.AddDate(0, 0, -1)} {
+		said := len(w.inChannel(general))
+		w.mu.Lock()
+		w.changeEvent(id, obj{"name": "Games!", "scheduled_start_time": start, "scheduled_end_time": start.Add(time.Hour)})
+		w.mu.Unlock()
+		w.eventually("the bot follows a change made in Discord", func() bool {
+			s := series()
+			return s.Name == "Games!" && s.NextStart.Equal(start) && s.Duration == time.Hour && len(w.inChannel(general)) == said+1
+		})
+	}
+	if going() != 2 {
+		w.t.Error("the RSVPs were lost")
+	}
+	w.clickOK(owner, "/going") // the buttons on the announcement work
+	if going() != 3 {
+		w.t.Errorf("%d going after the move was announced", going())
+	}
+	w.mu.Lock()
+	w.removeEvent(id)
+	w.mu.Unlock()
+	w.eventually("the next occurrence, after one was deleted in Discord", func() bool {
+		var jobs int
+		_ = w.app.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE key = 'event:2:remind:15' AND run_at = ?`, day.AddDate(0, 0, 7).Add(-15*time.Minute).Unix()).Scan(&jobs)
+		return jobs == 1
+	})
+
+	// Moved, and then made longer, while the bot was offline: it starts and ends at the new times.
+	week := day.AddDate(0, 0, 7)
+	id = series().DiscordEventID.String()
+	offline := func(body obj) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		maps.Copy(w.native[id], body)
+	}
+	offline(obj{"scheduled_start_time": week.Add(time.Hour), "scheduled_end_time": week.Add(2 * time.Hour)})
+	w.due("event:2:start")
+	w.mu.Lock()
+	status := w.native[id]["status"]
+	w.mu.Unlock()
+	if s := series(); !s.NextStart.Equal(week.Add(time.Hour)) || status != 1 {
+		w.t.Errorf("started at the old time: status %v, %+v", status, s)
+	}
+	offline(obj{"scheduled_end_time": week.Add(3 * time.Hour)})
+	w.due("event:2:end")
+	if s := series(); !s.NextStart.Equal(week.Add(time.Hour)) || s.Duration != 2*time.Hour {
+		w.t.Errorf("ended at the old time: %+v", s)
+	}
+
+	// Deleted while the bot was offline: nobody is reminded of it.
+	w.mu.Lock()
+	delete(w.native, series().DiscordEventID.String())
+	w.mu.Unlock()
+	said := len(w.inChannel(general))
+	w.due("event:2:remind:15")
+	if s := series(); !s.NextStart.Equal(day.AddDate(0, 0, 14)) || len(w.inChannel(general)) != said {
+		w.t.Errorf("a reminder for a deleted event: %+v", s)
+	}
+	w.ok(owner, "/event cancel", obj{"event": 2, "scope": "next"})
+	time.Sleep(50 * time.Millisecond) // the bot hears about its own deletion, which must not skip another week
+	if s := series(); !s.NextStart.Equal(day.AddDate(0, 0, 21)) {
+		w.t.Errorf("cancelling one occurrence moved it to %v", s.NextStart)
+	}
+	w.mu.Lock()
+	delete(w.native, series().DiscordEventID.String())
+	w.mu.Unlock()
+	w.ok(owner, "/event edit", obj{"event": 2, "name": "Chess"})
+	s := series()
+	w.mu.Lock()
+	name := w.native[s.DiscordEventID.String()]["name"]
+	w.mu.Unlock()
+	if name != "Chess" || !s.NextStart.Equal(day.AddDate(0, 0, 28)) {
+		w.t.Errorf("editing an event deleted in Discord: %v, %+v", name, s)
+	}
+	w.ok(owner, "/event cancel", obj{"event": 2, "scope": "series"})
 }
 
 func testMusic(w *world) {
@@ -409,6 +560,10 @@ func testPlaylists(w *world) {
 	w.clickOK(owner, "Delete playlist")
 	w.refused(w.run(owner, general, "/playlist show", obj{"playlist": "Party"}), "No playlist called")
 	w.ok(member, "/stop", nil)
+	w.refused(w.run(member, general, "/skip", nil), "Nothing is playing")
+	w.ok(member, "/play", obj{"query": "one more"})
+	w.client.EventManager.DispatchEvent(&events.Ready{GenericEvent: events.NewGenericEvent(w.client, 0, 0)})
+	w.posted(general, "lost my connection")
 	w.refused(w.run(member, general, "/skip", nil), "Nothing is playing")
 }
 
