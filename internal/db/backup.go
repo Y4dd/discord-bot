@@ -83,10 +83,19 @@ func snapshot(ctx context.Context, conn *sql.DB, dir, name string) error {
 	}
 	// Write under a temporary name so an interrupted backup never looks like a good one.
 	tmp := filepath.Join(dir, "partial.db")
-	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
+	clean := func() error {
+		for _, f := range []string{tmp, tmp + "-journal"} {
+			if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := clean(); err != nil {
 		return err
 	}
 	if _, err := conn.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
+		_ = clean() // or it would keep the last free space on a full disk, which the bot itself needs
 		return fmt.Errorf("snapshot: %w", err)
 	}
 	return os.Rename(tmp, filepath.Join(dir, name))
