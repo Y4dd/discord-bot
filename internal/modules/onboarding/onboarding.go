@@ -1,4 +1,4 @@
-// Package onboarding handles welcome/goodbye messages, auto-roles and the verification gate.
+// Package onboarding handles welcome/goodbye messages, the join and leave log, auto-roles and the verification gate.
 package onboarding
 
 import (
@@ -85,7 +85,11 @@ func (m *Module) onJoin(e *events.GuildMemberJoin) {
 		m.handledUntil(guildID, *at)
 	}
 	cfg, err := m.app.Settings.Get(context.Background(), guildID)
-	if err != nil || cfg.WelcomeChannel == 0 {
+	if err != nil {
+		return
+	}
+	m.logJoin(guildID, cfg, e.Member.User)
+	if cfg.WelcomeChannel == 0 {
 		return
 	}
 	if err := m.sendWelcome(guildID, cfg, e.Member.User); err != nil {
@@ -113,7 +117,11 @@ func (m *Module) sendWelcome(guildID snowflake.ID, cfg guildcfg.Settings, user d
 
 func (m *Module) onLeave(e *events.GuildMemberLeave) {
 	cfg, err := m.app.Settings.Get(context.Background(), e.GuildID)
-	if err != nil || cfg.WelcomeChannel == 0 {
+	if err != nil {
+		return
+	}
+	m.logLeave(e, cfg)
+	if cfg.WelcomeChannel == 0 {
 		return
 	}
 	tpl := cfg.GoodbyeMessage

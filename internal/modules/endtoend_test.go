@@ -375,6 +375,7 @@ func testOnboarding(w *world) {
 	w.client.EventManager.DispatchEvent(&events.GuildMemberLeave{GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID,
 		User: discord.User{ID: 12, Username: "max"}})
 	w.posted(system, "Bye max")
+	testMemberLog(w)
 	testMissedJoins(w)
 
 	w.ok(owner, "/verify-panel", obj{"message": "Click"})
@@ -385,6 +386,50 @@ func testOnboarding(w *world) {
 	w.says(w.clickOK(member, "Verify"), "already verified")
 	w.ok(owner, "/config verify", nil)
 	w.refused(w.click(member, "Verify"), "isn't configured")
+}
+
+// The join and leave log is off until a channel is set, and works without welcome messages.
+func testMemberLog(w *world) {
+	logged := func(what string) bool { return strings.Contains(string(encode(w.inChannel(modLog))), what) }
+	if logged("Account created") || logged(`"Left"`) {
+		w.t.Error("joins or leaves were logged without being asked to")
+	}
+	leave := func() {
+		joined := time.Unix(1600000000, 0)
+		w.client.EventManager.DispatchEvent(&events.GuildMemberLeave{GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID,
+			User: discord.User{ID: 12, Username: "max"}, Member: discord.Member{JoinedAt: &joined, RoleIDs: []snowflake.ID{blue}}})
+	}
+	w.ok(owner, "/config welcome", nil)
+	w.says(w.ok(owner, "/config memberlog", obj{"channel": modLog}), "Join and leave log: <#")
+	w.joins(member)
+	w.posted(modLog, "Account created")
+	leave()
+	w.posted(modLog, "<t:1600000000:R>")
+	w.posted(modLog, discord.RoleMention(blue))
+	w.client.EventManager.DispatchEvent(&events.GuildMemberLeave{GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID,
+		User: discord.User{ID: 14, Username: "stranger"}}) // wasn't cached
+	w.posted(modLog, "stranger")
+
+	w.noPost = true // the channel can't be posted in any more
+	leave()
+	w.eventually("the failure to be logged", func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return slices.ContainsFunc(w.logs, func(l string) bool { return strings.Contains(l, "member log failed") })
+	})
+	w.mu.Lock()
+	w.noPost, w.logs = false, nil
+	w.mu.Unlock()
+
+	w.ok(owner, "/config memberlog", nil)
+	leave()
+	time.Sleep(50 * time.Millisecond)
+	w.mu.Lock()
+	if len(w.logs) > 0 { // Discord refuses a message to no channel
+		w.t.Errorf("a leave was logged after turning that off: %v", w.logs)
+	}
+	w.mu.Unlock()
+	w.ok(owner, "/config welcome", obj{"channel": system})
 }
 
 // Who joined while the bot was offline gets their roles when it is back, and nobody else does.

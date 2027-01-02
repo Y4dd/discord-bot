@@ -130,6 +130,8 @@ except `/lock` and `/unlock`, which announce themselves on purpose.
   after accepting the rules.
 - [ ] 3.2 `/config welcome channel:#welcome message:Hey {user}, welcome to {server}! goodbye:Bye {username}` → `/welcome-test` uses the new text.
 - [ ] 3.3 Second account **leaves and rejoins** → goodbye message, then welcome message, and they get `@Member` automatically.
+- [ ] 3.3a `/config memberlog channel:#mod-log`, then the second account leaves and rejoins → "Left" with when they joined and their roles, then
+  "Joined" with the age of the account. Kick it → "Left" again, next to the kick's own case. `/config memberlog` → nothing more is logged.
 - [ ] 3.4 In a channel, `/verify-panel message:Click to verify` → panel with a **Verify** button.
 - [ ] 3.5 Member clicks Verify → gets `@Verified`, ephemeral "You're verified". Clicking again → "already verified".
 - [ ] 3.6 `/config verify` with no role, then click the button → "Verification isn't configured". Set it back.

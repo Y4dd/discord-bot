@@ -68,6 +68,10 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 					Options: []discord.ApplicationCommandOption{channelOpt("channel", "Channel for mod logs (leave out to turn off)", false)},
 				},
 				discord.ApplicationCommandOptionSubCommand{
+					Name: "memberlog", Description: "Log who joins and leaves",
+					Options: []discord.ApplicationCommandOption{channelOpt("channel", "Channel for the log (leave out to turn off)", false)},
+				},
+				discord.ApplicationCommandOptionSubCommand{
 					Name: "warn-escalation", Description: "Automatic punishment after N active warnings (0 disables)",
 					Options: []discord.ApplicationCommandOption{
 						discord.ApplicationCommandOptionInt{Name: "timeout_at", Description: "Warnings before a timeout", MinValue: app.Ptr(0), Required: true},
@@ -159,6 +163,10 @@ func (m *Module) Register(r handler.Router) {
 		r.Autocomplete("/timezone", app.TimezoneAutocomplete("timezone"))
 		r.SlashCommand("/modlog", m.update(func(d discord.SlashCommandInteractionData, e *handler.CommandEvent, s *guildcfg.Settings) error {
 			s.ModLogChannel = d.Snowflake("channel")
+			return m.postable(d, e, "channel")
+		}))
+		r.SlashCommand("/memberlog", m.update(func(d discord.SlashCommandInteractionData, e *handler.CommandEvent, s *guildcfg.Settings) error {
+			s.MemberLogChannel = d.Snowflake("channel")
 			return m.postable(d, e, "channel")
 		}))
 		r.SlashCommand("/warn-escalation", m.update(func(d discord.SlashCommandInteractionData, _ *handler.CommandEvent, s *guildcfg.Settings) error {
@@ -380,7 +388,7 @@ func renderSettings(s guildcfg.Settings) discord.Embed {
 
 	fields := []discord.EmbedField{
 		{Name: "General", Value: fmt.Sprintf("Timezone: %s (now %s)", s.TZName(), time.Now().In(s.Loc()).Format("Mon 15:04"))},
-		{Name: "Moderation", Value: "Mod log: " + ch(s.ModLogChannel) + "\nEscalation: " + escalation},
+		{Name: "Moderation", Value: "Mod log: " + ch(s.ModLogChannel) + "\nJoin and leave log: " + ch(s.MemberLogChannel) + "\nEscalation: " + escalation},
 		{Name: "Onboarding", Value: "Welcome channel: " + ch(s.WelcomeChannel) +
 			"\nWelcome: " + template(s.WelcomeMessage, guildcfg.DefaultWelcomeMessage) +
 			"\nGoodbye: " + template(s.GoodbyeMessage, guildcfg.DefaultGoodbyeMessage) +
