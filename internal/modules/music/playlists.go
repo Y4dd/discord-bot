@@ -257,7 +257,7 @@ func (m *Module) plPlay(d discord.SlashCommandInteractionData, e *handler.Comman
 		return err
 	}
 	res, err := m.PlayPlaylist(e.Ctx, PlayRequest{
-		GuildID: guildID, VoiceChannel: channelID, TextChannel: e.Channel().ID(), Member: e.Member(), Next: d.Bool("next"),
+		GuildID: guildID, VoiceChannel: channelID, TextChannel: textChannel(e), Member: e.Member(), Next: d.Bool("next"),
 	}, p)
 	if err != nil {
 		return err

@@ -1160,6 +1160,15 @@ func testMusic(w *world) {
 	w.refused(play(member, "http://127.0.0.1:8080/x"), "aren't supported")
 	w.refused(w.run(member, general, "/skip", nil), "Nothing is playing")
 
+	// From a channel they can't write in, the music's messages go to the voice channel's chat.
+	reader := &person{id: member.id, name: member.name, perms: member.perms &^ discord.PermissionSendMessages}
+	w.ok(reader, "/play", obj{"query": "quiet song"})
+	w.posted(lounge, "quiet song")
+	if strings.Contains(string(encode(w.inChannel(general))), "quiet song") {
+		w.t.Error("music posted where the member can't write")
+	}
+	w.ok(member, "/stop", nil)
+
 	w.ok(member, "/play", obj{"query": "first song"})
 	w.posted(general, "first song")
 	for i := range 24 {

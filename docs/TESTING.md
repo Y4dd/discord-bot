@@ -211,6 +211,7 @@ Join the voice channel first. Everyone can use music until a DJ role is set. The
 
 Leave it open to everyone for the rest of this section so the member can help test.
 
+- [ ] 5.0e Member uses `/play` in a channel they can read but not write in → the now-playing message appears in the voice channel's own chat.
 - [ ] 5.1 `/play` when you're not in voice → "Join a voice channel first".
 - [ ] 5.2 `/play query:<YouTube link>` → bot joins, "Starting …", a now-playing message with buttons, and **you hear audio**.
 - [ ] 5.3 `/play query:<YouTube Music link>` → queued at position 1.
