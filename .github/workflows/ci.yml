@@ -43,4 +43,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: docker build --target build .
+      - run: docker build -t jester .
+      # The server rebuilds unattended, so check that what the image needs starts, with the limits it gets there.
+      - run: |
+          run() { docker run --rm --cap-drop=all --security-opt=no-new-privileges --read-only --tmpfs=/tmp --tmpfs=/home:mode=1777 "$@"; }
+          run --entrypoint sh jester -ec 'yt-dlp --version; deno --version; ffmpeg -hide_banner -encoders | grep libopus'
+          run jester 2>&1 | tee out || true
+          grep "DISCORD_TOKEN is required" out

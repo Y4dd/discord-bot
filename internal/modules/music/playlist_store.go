@@ -188,15 +188,27 @@ func (s *PlaylistStore) Append(ctx context.Context, id int64, tracks []Track, ad
 
 // RemoveAt deletes the track at 1-based position pos and closes the gap.
 func (s *PlaylistStore) RemoveAt(ctx context.Context, id int64, pos int) (string, error) {
+	return s.remove(ctx, id, "position", int64(pos), app.Errorf("There's no track at position %d.", pos))
+}
+
+// Remove deletes a track by its row ID and closes the gap.
+func (s *PlaylistStore) Remove(ctx context.Context, id int64, trackID uint64) (string, error) {
+	return s.remove(ctx, id, "id", int64(trackID), errTrackGone)
+}
+
+var errTrackGone = app.Errorf("That track is no longer in the playlist.")
+
+func (s *PlaylistStore) remove(ctx context.Context, id int64, column string, value int64, missing error) (string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
 	var title string
-	err = tx.QueryRowContext(ctx, `SELECT title FROM playlist_tracks WHERE playlist_id = ? AND position = ?`, id, pos).Scan(&title)
+	var pos int
+	err = tx.QueryRowContext(ctx, `SELECT title, position FROM playlist_tracks WHERE playlist_id = ? AND `+column+` = ?`, id, value).Scan(&title, &pos)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", app.Errorf("There's no track at position %d.", pos)
+		return "", missing
 	}
 	if err != nil {
 		return "", err
@@ -210,29 +222,20 @@ func (s *PlaylistStore) RemoveAt(ctx context.Context, id int64, pos int) (string
 	return title, tx.Commit()
 }
 
-// PositionOf returns the current 1-based position of a track row.
-func (s *PlaylistStore) PositionOf(ctx context.Context, id int64, trackID uint64) (int, error) {
-	var pos int
-	err := s.db.QueryRowContext(ctx, `SELECT position FROM playlist_tracks WHERE playlist_id = ? AND id = ?`, id, int64(trackID)).Scan(&pos)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, app.Errorf("That track is no longer in the playlist.")
-	}
-	return pos, err
-}
-
 // Move puts a track at 1-based position to, shifting the ones in between. Past the end means last.
 func (s *PlaylistStore) Move(ctx context.Context, id int64, trackID uint64, to int) error {
-	from, err := s.PositionOf(ctx, id, trackID)
-	if err != nil {
-		return err
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var count int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?`, id).Scan(&count); err != nil {
+	var from, count int
+	err = tx.QueryRowContext(ctx, `SELECT position, (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?1) FROM playlist_tracks WHERE playlist_id = ?1 AND id = ?2`,
+		id, int64(trackID)).Scan(&from, &count)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errTrackGone
+	}
+	if err != nil {
 		return err
 	}
 	to = min(max(to, 1), count)
