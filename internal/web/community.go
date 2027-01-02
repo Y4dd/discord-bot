@@ -141,7 +141,7 @@ func (s *Server) canSee(r *request, channelID snowflake.ID) bool {
 			return false
 		}
 	}
-	return caches.MemberPermissionsInChannel(ch, r.member.Member).Has(need)
+	return r.member != nil && caches.MemberPermissionsInChannel(ch, r.member.Member).Has(need)
 }
 
 // upcoming lists the events the member can see, like Discord does.

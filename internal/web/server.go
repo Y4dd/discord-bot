@@ -183,7 +183,7 @@ func (s *Server) guild(need discord.Permissions, h guildHandler) http.HandlerFun
 		}
 		member, err := s.member(r.Context(), guildID, userID)
 		if err != nil {
-			s.fail(w, r, guildID, err)
+			s.fail(w, &request{Request: r, guildID: guildID, member: member}, err)
 			return
 		}
 		if member == nil {
@@ -196,14 +196,14 @@ func (s *Server) guild(need discord.Permissions, h guildHandler) http.HandlerFun
 		}
 		out, err := h(&request{Request: r, guildID: guildID, member: member})
 		if err != nil {
-			s.fail(w, r, guildID, err)
+			s.fail(w, &request{Request: r, guildID: guildID, member: member}, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, out)
 	}
 }
 
-func (s *Server) fail(w http.ResponseWriter, r *http.Request, guildID snowflake.ID, err error) {
+func (s *Server) fail(w http.ResponseWriter, r *request, err error) {
 	if r.Context().Err() != nil {
 		return // the browser went away
 	}
@@ -218,7 +218,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, guildID snowflake.
 	if ex.Hint != "" {
 		msg += " " + ex.Hint
 	}
-	writeError(w, status, s.plain(guildID, msg))
+	writeError(w, status, s.plain(r, msg))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -245,19 +245,27 @@ var (
 )
 
 // plain turns a message written for Discord into plain text: mentions become names.
-func (s *Server) plain(guildID snowflake.ID, msg string) string {
+func (s *Server) plain(r *request, msg string) string {
 	msg = mention.ReplaceAllStringFunc(msg, func(m string) string {
 		parts := mention.FindStringSubmatch(m)
 		id, _ := snowflake.Parse(parts[2])
 		if parts[1] == "#" {
-			return "#" + s.channelName(id)
+			return s.channelFor(r, id)
 		}
-		if role, ok := s.app.Client.Caches.Role(guildID, id); ok {
+		if role, ok := s.app.Client.Caches.Role(r.guildID, id); ok {
 			return "@" + role.Name
 		}
 		return "@deleted-role"
 	})
 	return markdown.Replace(msg)
+}
+
+// channelFor names a channel, unless it is hidden from the signed-in member.
+func (s *Server) channelFor(r *request, id snowflake.ID) string {
+	if _, ok := s.app.Client.Caches.Channel(id); ok && !s.canSee(r, id) {
+		return "a channel you can't see"
+	}
+	return "#" + s.channelName(id)
 }
 
 func (s *Server) channelName(id snowflake.ID) string {

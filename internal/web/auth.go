@@ -111,7 +111,7 @@ func (s *Server) NewSession(ctx context.Context, userID snowflake.ID) (*http.Coo
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		if _, err := s.app.DB.ExecContext(r.Context(), `DELETE FROM web_sessions WHERE token_hash = ?`, hashToken(c.Value)); err != nil {
-			s.fail(w, r, 0, err)
+			s.fail(w, &request{Request: r}, err)
 			return
 		}
 	}
@@ -164,7 +164,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	for _, g := range slices.Collect(s.app.Client.Caches.Guilds()) {
 		member, err := s.member(r.Context(), g.ID, userID)
 		if err != nil {
-			s.fail(w, r, g.ID, err)
+			s.fail(w, &request{Request: r}, err)
 			return
 		}
 		if member == nil {

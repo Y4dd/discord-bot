@@ -303,6 +303,16 @@ func TestHiddenChannels(t *testing.T) {
 	check(demo.Member, 1, 0) // the other event isn't in a channel
 	check(demo.Owner, 2, 1)
 
+	// Music plays in the lounge.
+	music := c.as(demo.Member).want(200, "GET", guild+"/music", "")
+	refused := c.as(demo.Member).want(400, "POST", guild+"/music/skip", "")
+	if music["channel"] != "a channel you can't see" || music["blocked"] != "You need to be in a channel you can't see to control playback." || refused["error"] != music["blocked"] {
+		t.Errorf("a hidden voice channel is named: %v, %v, %v", music["channel"], music["blocked"], refused["error"])
+	}
+	if got := c.as(demo.Owner).want(200, "GET", guild+"/music", "")["channel"]; got != "x" {
+		t.Errorf("the owner sees the channel as %v", got)
+	}
+
 	// The giveaway is in a thread.
 	const thread = 400000000000000050
 	if _, err := c.env.App.DB.Exec(`UPDATE giveaways SET channel_id = ?`, int64(thread)); err != nil {

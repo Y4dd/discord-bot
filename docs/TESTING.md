@@ -153,6 +153,7 @@ Start this early: the occurrence rollover takes a few minutes.
   → "Repeats: Monthly on the second Tuesday" (or whichever matches your date).
 - [ ] 4.10 `/event create` with no channel and no location → error asking for one.
 - [ ] 4.11 Start in the past → "must be in the future". Start `next friday` → format error. Duration `9d` → "at most 7 days".
+  Each time, **Fix it** opens the form again with everything you typed still in it.
 - [ ] 4.12 `/event create location:x custom_repeat:FREQ=WEEKLY;BYDAY=MO,WE` → the form has **no** Repeat dropdown.
   Pick a **Tuesday** start → error saying it doesn't match the rule and showing the first matching time. Retry with a Monday → works.
 - [ ] 4.13 `custom_repeat:FREQ=HOURLY` → "at most daily". `custom_repeat:none` → error pointing you to the dropdown.
@@ -425,6 +426,7 @@ Needs `OLLAMA_SOCKET`. Wait 30 seconds between commands on the same account.
 - [ ] 17.6 Sign in as the **member** account → no Moderation or Settings pages, and only shared servers are listed.
 - [ ] 17.6a Give the member a role with **Manage Server** below `Mod` → in Settings, `Mod` and higher roles aren't offered as reward or auto roles.
 - [ ] 17.6b Start a giveaway in a channel the member can't see → it isn't on their Events page, but it is on yours.
+- [ ] 17.6c Play music in a voice channel the member can't see → their dashboard says "a channel you can't see" instead of its name.
 - [ ] 17.7 Set `WEB_ALLOWED_USERS` to your ID and restart → the member account is refused.
 
 ---
