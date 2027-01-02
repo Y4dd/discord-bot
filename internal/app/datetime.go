@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -19,10 +20,11 @@ var startLayouts = []string{
 // ParseDateTime parses a wall-clock date and time in loc, e.g. "2026-11-20 19:30", "tomorrow 9am" or "19:30", which
 // is the next time it is half past seven.
 func ParseDateTime(s string, loc *time.Location, now time.Time) (time.Time, error) {
-	s = strings.ToLower(strings.TrimSpace(s))
+	words := strings.Fields(strings.ToLower(s))
+	s = strings.Join(slices.DeleteFunc(words, func(w string) bool { return w == "at" }), " ") // "tomorrow at 9am"
 	now = now.In(loc)
 	on := func(days int, clock string) string {
-		return now.AddDate(0, 0, days).Format(time.DateOnly) + " " + strings.TrimPrefix(strings.TrimSpace(clock), "at ")
+		return now.AddDate(0, 0, days).Format(time.DateOnly) + " " + clock
 	}
 	tries := []string{s, on(0, s), on(1, s)}
 	if clock, ok := strings.CutPrefix(s, "today "); ok {

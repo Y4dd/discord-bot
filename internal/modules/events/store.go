@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -202,14 +203,20 @@ func parseInts(s string) []int {
 	return out
 }
 
+const maxReminders = 10 // more could make the event's message too long for Discord
+
 // ParseReminders parses "1d, 1h, 15m" into minutes-before-start values.
 func ParseReminders(s string, parse func(string) (time.Duration, error)) ([]int, error) {
 	s = strings.TrimSpace(strings.ToLower(s))
 	if s == "" || s == "none" || s == "off" {
 		return nil, nil
 	}
+	parts := strings.Split(s, ",")
+	if len(parts) > maxReminders {
+		return nil, fmt.Errorf("an event can have at most %d", maxReminders)
+	}
 	var out []int
-	for _, p := range strings.Split(s, ",") {
+	for _, p := range parts {
 		d, err := parse(strings.TrimSpace(p))
 		if err != nil {
 			return nil, err
