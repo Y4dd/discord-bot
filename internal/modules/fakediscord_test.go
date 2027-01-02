@@ -804,9 +804,12 @@ func (w *world) options(path string, values obj, focused string) obj {
 			v = role.ID.String()
 			resolved["roles"].(obj)[v.(string)] = role
 		case discord.ApplicationCommandOptionTypeChannel:
-			ch := w.channels[v.(snowflake.ID)]
+			ch, perms := w.channels[v.(snowflake.ID)], discord.PermissionsAll
+			if v == support { // the bot can post there, whoever asks can't
+				perms = 0
+			}
 			v = v.(snowflake.ID).String()
-			resolved["channels"].(obj)[v.(string)] = obj{"id": v, "type": ch["type"], "name": ch["name"], "permissions": "0"}
+			resolved["channels"].(obj)[v.(string)] = obj{"id": v, "type": ch["type"], "name": ch["name"], "permissions": fmt.Sprint(int64(perms))}
 		}
 		opts = append(opts, obj{"name": name, "type": d.Type(), "value": v, "focused": name == focused})
 	}

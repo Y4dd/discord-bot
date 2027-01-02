@@ -45,7 +45,7 @@ func (m *Module) StartableChannel(ctx context.Context, guildID snowflake.ID, mem
 type PlayRequest struct {
 	GuildID      snowflake.ID
 	VoiceChannel snowflake.ID // from StartableChannel
-	TextChannel  snowflake.ID // for now-playing messages; 0 keeps the session's current one (if any)
+	TextChannel  snowflake.ID // for now-playing messages; 0 keeps the current one, or uses the voice channel's chat
 	Member       *discord.ResolvedMember
 	Next         bool // add to the front of the queue
 }
