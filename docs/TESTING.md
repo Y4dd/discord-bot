@@ -121,6 +121,8 @@ except `/lock` and `/unlock`, which announce themselves on purpose.
 ## 3. Onboarding
 
 - [ ] 3.1 `/welcome-test` → a welcome embed appears in `#welcome` with your name, the server name and the member count.
+- [ ] 3.1a With an auto role set, turn on Discord's rules screening (Server Settings → Access) and join with a second account → it gets the role only
+  after accepting the rules.
 - [ ] 3.2 `/config welcome channel:#welcome message:Hey {user}, welcome to {server}! goodbye:Bye {username}` → `/welcome-test` uses the new text.
 - [ ] 3.3 Second account **leaves and rejoins** → goodbye message, then welcome message, and they get `@Member` automatically.
 - [ ] 3.4 In a channel, `/verify-panel message:Click to verify` → panel with a **Verify** button.
@@ -348,6 +350,8 @@ section are private to whoever ran the command.
 ## 13. Tickets
 
 - [ ] 13.1 In `#support`: `/ticket panel` → panel with an "Open a ticket" button. As member: `/ticket panel` → refused.
+- [ ] 13.1a Take **Manage Threads** from the bot, then `/ticket panel` → refused, naming the permission. With a support role nobody may mention and
+  no **Mention Everyone** → the panel is posted with a warning that staff can't be pinged.
 - [ ] 13.2 Member clicks the button → "Your ticket is open: #ticket-…". A private thread with the member and the Support role pinged.
 - [ ] 13.3 Member clicks it again → "You already have an open ticket".
 - [ ] 13.4 A user *without* the Support role and not in the ticket can't see the thread.

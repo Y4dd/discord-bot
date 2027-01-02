@@ -282,6 +282,25 @@ func testOnboarding(w *world) {
 	w.joins(member)
 	w.posted(system, "Hey <@12>")
 	w.called(fmt.Sprintf("PUT guilds/%d/members/%d/roles/%d", guildID, member.id, red))
+
+	// Someone who has yet to accept the rules is welcomed, but gets no roles until they have.
+	g := events.GenericGuildMember{GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID,
+		Member: discord.Member{GuildID: guildID, Pending: true, User: discord.User{ID: other.id, Username: other.name}}}
+	accepted := g
+	accepted.Member.Pending = false
+	put := fmt.Sprintf("PUT guilds/%d/members/%d/roles/%d", guildID, other.id, red)
+	w.client.EventManager.DispatchEvent(&events.GuildMemberJoin{GenericGuildMember: &g})
+	w.posted(system, "Hey <@13>")
+	time.Sleep(50 * time.Millisecond)
+	w.mu.Lock()
+	early := slices.Contains(w.calls, put)
+	w.mu.Unlock()
+	if early {
+		w.t.Error("an auto role was given before the rules were accepted")
+	}
+	w.client.EventManager.DispatchEvent(&events.GuildMemberUpdate{GenericGuildMember: &accepted, OldMember: g.Member})
+	w.called(put)
+
 	w.client.EventManager.DispatchEvent(&events.GuildMemberLeave{GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID,
 		User: discord.User{ID: 12, Username: "max"}})
 	w.posted(system, "Bye max")
@@ -305,6 +324,12 @@ func testRoles(w *world) {
 	w.refused(w.run(owner, general, "/rolepanel add", obj{"panel": 1, "role": blue, "emoji": "blue"}), "emoji")
 	w.says(w.clickOK(member, "Red"), "Gave you")
 	w.says(w.clickOK(member, "Red"), "Removed")
+	plain, _ := w.client.Caches.Role(guildID, red)
+	staff := plain
+	staff.Permissions = discord.PermissionBanMembers // given to the role after it was added to the panel
+	w.client.Caches.AddRole(staff)
+	w.refused(w.click(member, "Red"), "can't be self-assignable")
+	w.client.Caches.AddRole(plain)
 	w.ok(owner, "/rolepanel remove", obj{"panel": 1, "role": blue})
 	if _, c := w.control("Blue"); c != nil {
 		w.t.Error("a removed role is still on the panel")
@@ -948,7 +973,14 @@ func testReminders(w *world) {
 
 func testTickets(w *world) {
 	w.refused(w.run(member, support, "/ticket panel", nil), "Manage Server")
-	w.okIn(owner, support, "/ticket panel", nil)
+	w.botLacks = discord.PermissionManageThreads
+	w.refused(w.run(owner, support, "/ticket panel", nil), "Manage Threads")
+	w.botLacks = discord.PermissionMentionEveryone
+	w.says(w.okIn(owner, support, "/ticket panel", nil), "can't ping")
+	w.botLacks = 0
+	if s := w.okIn(owner, support, "/ticket panel", nil); strings.Contains(s, "can't ping") {
+		w.t.Error("warned about a ping that works")
+	}
 	w.says(w.clickOK(member, "Open a ticket"), "Your ticket is open")
 	msg, _ := w.control("Close ticket")
 	thread := msg["channel_id"].(snowflake.ID)
@@ -963,6 +995,9 @@ func testTickets(w *world) {
 	w.okIn(member, thread, "/ticket add", obj{"user": owner})
 	w.refused(w.run(other, thread, "/ticket add", obj{"user": other}), "opener or support staff")
 	w.refused(w.click(other, "Close ticket"), "opener or support staff")
+	w.botLacks = discord.PermissionManageThreads
+	w.refused(w.click(member, "Close ticket"), "Manage Threads")
+	w.botLacks = 0
 	w.clickOK(member, "Close ticket")
 	w.posted(modLog, "Ticket #1 closed")
 	if w.channels[thread]["locked"] != true {

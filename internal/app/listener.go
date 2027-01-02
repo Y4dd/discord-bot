@@ -4,6 +4,7 @@ import (
 	"log/slog"
 
 	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/events"
 )
 
 // AsyncListener runs f in its own goroutine. disgo calls listeners one by one on the goroutine that
@@ -19,4 +20,22 @@ func AsyncListener[E bot.Event](logger *slog.Logger, f func(E)) bot.EventListene
 			f(e)
 		}()
 	})
+}
+
+// OnAdmitted calls f for new members once they may take part: when they join or, in servers that have people
+// accept rules first, when they have. Roles given before that could open channels to people who never accepted.
+// shortcut: missed if the bot restarts in between, look for members without their roles at start if that happens.
+func OnAdmitted(logger *slog.Logger, f func(*events.GenericGuildMember)) []bot.EventListener {
+	return []bot.EventListener{
+		AsyncListener(logger, func(e *events.GuildMemberJoin) {
+			if !e.Member.Pending {
+				f(e.GenericGuildMember)
+			}
+		}),
+		AsyncListener(logger, func(e *events.GuildMemberUpdate) {
+			if e.OldMember.Pending && !e.Member.Pending {
+				f(e.GenericGuildMember)
+			}
+		}),
+	}
 }

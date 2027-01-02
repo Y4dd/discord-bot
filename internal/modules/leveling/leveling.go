@@ -59,11 +59,11 @@ func (m *Module) Register(r handler.Router) {
 }
 
 func (m *Module) Listeners() []bot.EventListener {
-	return []bot.EventListener{app.AsyncListener(m.app.Logger, m.onMessage), app.AsyncListener(m.app.Logger, m.onJoin)}
+	return append(app.OnAdmitted(m.app.Logger, m.onAdmitted), app.AsyncListener(m.app.Logger, m.onMessage))
 }
 
-// onJoin gives members who come back the reward roles of the level they kept.
-func (m *Module) onJoin(e *events.GuildMemberJoin) {
+// onAdmitted gives members who come back the reward roles of the level they kept.
+func (m *Module) onAdmitted(e *events.GenericGuildMember) {
 	ctx := context.Background()
 	cfg, err := m.app.Settings.Get(ctx, e.GuildID)
 	// With a verification button, a reward role could let them past it. They get theirs at the next level instead.
