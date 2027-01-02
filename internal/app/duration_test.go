@@ -56,6 +56,10 @@ func TestParseDateTime(t *testing.T) {
 			t.Errorf("ParseDateTime(%q) = %v, %v; want %s", in, got, err, want)
 		}
 	}
+	// On a Thursday, earlier weekdays are next week's.
+	if got, err := ParseDateTime("monday 9am", berlin, time.Date(2026, 10, 29, 12, 0, 0, 0, berlin)); err != nil || got.Format(time.DateOnly) != "2026-11-02" {
+		t.Errorf("monday 9am = %v, %v", got, err)
+	}
 	for _, bad := range []string{"", "tomorrow", "today", "9", "25:00", "tomorrow 2026-11-20 19:30", "next friday", "friday", "fr 19:00", "fridays 19:00", "friday 2026-11-20 19:30"} {
 		if got, err := ParseDateTime(bad, berlin, now); err == nil {
 			t.Errorf("ParseDateTime(%q) = %v, want an error", bad, got)
