@@ -166,6 +166,7 @@ Start this early: the occurrence rollover takes a few minutes.
 - [ ] 4.16b In Discord's own Events list, edit the event's name and time → `/event info` shows them, and the event's channel gets a "moved from … to …" message with new RSVP buttons. Delete it there → a repeating event moves on to the next
   occurrence, a one-off is gone from `/event list`.
 - [ ] 4.16c Stop the bot, move an event in Discord, start the bot → it starts at the new time.
+- [ ] 4.16d Take **Manage Events** from the bot until a repeating event ends → "I couldn't create the next …" in its channel. Give it back → after the next retry (at most about 2 hours later) or a restart, the next occurrence exists.
 - [ ] 4.17 `/event cancel event:<daily> scope:Only the next occurrence` → "Skipped …, next occurrence …" and a new Discord event a day later.
 - [ ] 4.18 `/event cancel scope:The entire series` → cancelled, gone from `/event list` and the Discord Events list.
 - [ ] 4.19 Restart the bot between a reminder being scheduled and firing → it still fires.

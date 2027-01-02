@@ -147,6 +147,13 @@ func (st *Store) RSVPs(ctx context.Context, seriesID int64, occurrence time.Time
 	return out, rows.Err()
 }
 
+// Stuck lists events that are still active but have nothing scheduled, because moving on to the next occurrence
+// failed until the scheduler gave up.
+func (st *Store) Stuck(ctx context.Context) ([]Series, error) {
+	return st.query(ctx, ` WHERE status = ? AND NOT EXISTS
+		(SELECT 1 FROM jobs WHERE jobs.key = 'event:' || event_series.id || ':end' AND jobs.status != 'failed')`, StatusActive)
+}
+
 func (st *Store) query(ctx context.Context, where string, args ...any) ([]Series, error) {
 	rows, err := st.db.QueryContext(ctx,
 		`SELECT id, guild_id, name, description, channel_id, location, duration_s, rrule, tz, dtstart, next_start,

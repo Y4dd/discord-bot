@@ -103,6 +103,7 @@ type world struct {
 	errors   int // error replies shown so far
 	asked    int // calls made before the current interaction
 	playing  bool
+	noEvents bool // the bot may not create events
 	logs     []string
 }
 
@@ -436,6 +437,9 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 		w.channels[ch["id"].(snowflake.ID)] = ch
 		return 201, ch
 	case "POST guilds scheduled-events 3":
+		if w.noEvents {
+			return 403, obj{"code": 50013, "message": "Missing Permissions"}
+		}
 		start, _ := time.Parse(time.RFC3339, body["scheduled_start_time"].(string))
 		if !start.After(time.Now()) || body["name"] == "" || (body["entity_type"] == float64(3)) == (body["channel_id"] != nil) {
 			w.t.Errorf("Discord refuses this event: %v", body)
