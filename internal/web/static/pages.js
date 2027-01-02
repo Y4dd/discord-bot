@@ -46,14 +46,11 @@ export async function overview(ctx) {
 export async function playlists(ctx) {
   if (ctx.args[0]) return playlist(ctx, ctx.args[0]);
   const { playlists: all, can_edit_server: canServer } = await api("GET", `${ctx.base}/playlists`);
-  const create = async (e) => {
-    const button = e.currentTarget;
-    const v = await ask({ title: "New playlist", confirm: "Create", fields: [
+  const create = async () => {
+    const p = await ask({ title: "New playlist", confirm: "Create", save: (v) => api("POST", `${ctx.base}/playlists`, v), fields: [
       field("Name", h("input", { name: "name", maxlength: "50", required: true, autofocus: true })),
       canServer && field("Who it's for", h("select", { name: "scope" }, h("option", { value: "user" }, "Just me, in every server"), h("option", { value: "guild" }, `Everyone in ${ctx.guild.name}`))),
     ] });
-    if (!v) return;
-    const p = await run(button, () => api("POST", `${ctx.base}/playlists`, v));
     if (p) ctx.go("playlists", p.id);
   };
   const group = (title, scope, none) => {
@@ -92,10 +89,9 @@ async function playlist(ctx, id) {
   await load();
   sortable(list, async (track, to) => { await run(null, () => api("PATCH", `${path}/tracks/${track}`, { to })); await refresh(); });
 
-  const rename = async (e) => {
-    const button = e.currentTarget;
-    const v = await ask({ title: "Rename playlist", confirm: "Rename", fields: [field("Name", h("input", { name: "name", maxlength: "50", required: true, value: p.name }))] });
-    if (v && await run(button, () => api("PATCH", path, v))) await refresh();
+  const rename = async () => {
+    const done = await ask({ title: "Rename playlist", confirm: "Rename", save: (v) => api("PATCH", path, v), fields: [field("Name", h("input", { name: "name", maxlength: "50", required: true, value: p.name }))] });
+    if (done) await refresh();
   };
   const remove = async (e) => {
     const button = e.currentTarget;
@@ -160,10 +156,9 @@ export async function moderation(ctx) {
   const params = new URLSearchParams({ action, user });
   const d = await api("GET", `${ctx.base}/cases?page=${p}&${params}`);
   const filter = (a, u) => ctx.go("moderation", null, new URLSearchParams([["action", a], ["user", u]].filter(([, v]) => v)));
-  const edit = (c) => async (e) => {
-    const button = e.currentTarget;
-    const v = await ask({ title: `Case #${c.no}`, confirm: "Save reason", fields: [field("Reason", h("textarea", { name: "reason", maxlength: "400", required: true }, c.reason))] });
-    if (v && await run(button, () => api("PATCH", `${ctx.base}/cases/${c.no}`, v))) ctx.reload();
+  const edit = (c) => async () => {
+    const done = await ask({ title: `Case #${c.no}`, confirm: "Save reason", save: (v) => api("PATCH", `${ctx.base}/cases/${c.no}`, v), fields: [field("Reason", h("textarea", { name: "reason", maxlength: "400", required: true }, c.reason))] });
+    if (done) ctx.reload();
   };
   const revoke = (c) => async (e) => {
     const button = e.currentTarget;
@@ -185,7 +180,7 @@ export async function moderation(ctx) {
         h("td", { class: "reason" }, c.reason || h("span", { class: "muted" }, "No reason given")),
         h("td", { class: "clip" }, c.moderator.name), h("td", { class: "clip num", title: when(c.created_at) }, day(c.created_at)),
         h("td", null, h("div", { class: "row" }, iconButton("edit", `Edit the reason of case ${c.no}`, edit(c)),
-          c.action === "warn" && c.active && iconButton("undo", `Revoke warning ${c.no}`, revoke(c))))))))) : h("p", { class: "empty" }, action || user ? "No cases match." : "No cases yet."),
+          c.action === "warn" && c.active && iconButton("undo", `Revoke warning ${c.no}`, revoke(c))))))))) : h("p", { class: "empty" }, d.total ? "No cases on this page." : action || user ? "No cases match." : "No cases yet."),
     pager(ctx, p, d.page_size, d.total, `&${params}`)));
 }
 
