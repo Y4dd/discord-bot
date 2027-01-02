@@ -41,6 +41,8 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionString{Name: "message", Description: "Panel text", MaxLength: app.Ptr(1500)}}},
 				discord.ApplicationCommandOptionSubCommand{Name: "close", Description: "Close this ticket",
 					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionString{Name: "reason", Description: "Reason", MaxLength: app.Ptr(300)}}},
+				discord.ApplicationCommandOptionSubCommand{Name: "reopen", Description: "Reopen a closed ticket (support staff)",
+					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionInt{Name: "ticket", Description: "Its number, from the ticket or the log channel", MinValue: app.Ptr(1), Required: true}}},
 				discord.ApplicationCommandOptionSubCommand{Name: "add", Description: "Add someone to this ticket",
 					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionUser{Name: "user", Description: "Member", Required: true}}},
 			},
@@ -52,6 +54,7 @@ func (m *Module) Register(r handler.Router) {
 	r.Route("/ticket", func(r handler.Router) {
 		r.SlashCommand("/panel", m.panel)
 		r.SlashCommand("/close", m.closeCmd)
+		r.SlashCommand("/reopen", m.reopen)
 		r.SlashCommand("/add", m.add)
 	})
 	r.ButtonComponent("/ticket-open", m.open)
@@ -171,8 +174,11 @@ func (m *Module) open(_ discord.ButtonInteractionData, e *handler.ComponentEvent
 
 // canClose: the opener, support staff, or anyone with Manage Threads.
 func canClose(t *ticket, member *discord.ResolvedMember, supportRole snowflake.ID) bool {
-	return member.User.ID == t.OpenerID || slices.Contains(member.RoleIDs, supportRole) ||
-		member.Permissions.Has(discord.PermissionManageThreads)
+	return member.User.ID == t.OpenerID || isStaff(member, supportRole)
+}
+
+func isStaff(member *discord.ResolvedMember, supportRole snowflake.ID) bool {
+	return slices.Contains(member.RoleIDs, supportRole) || member.Permissions.Has(discord.PermissionManageThreads)
 }
 
 func (m *Module) closeCmd(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -254,6 +260,48 @@ func (m *Module) close(ctx context.Context, e responder, t *ticket, reason strin
 	}
 	_, err = m.app.Client.Rest.UpdateChannel(t.ThreadID, discord.GuildThreadUpdate{Archived: app.Ptr(true), Locked: app.Ptr(true)})
 	return err
+}
+
+func (m *Module) reopen(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	guildID := *e.GuildID()
+	cfg, err := m.app.Settings.Get(e.Ctx, guildID)
+	if err != nil {
+		return err
+	}
+	if !isStaff(e.Member(), cfg.TicketSupportRole) {
+		return app.Errorf("Only support staff can reopen tickets.")
+	}
+	defer m.openMu.Lock(guildID)()
+	t, err := m.query(e.Ctx, `WHERE id = ? AND guild_id = ?`, d.Int("ticket"), int64(guildID))
+	if err != nil {
+		return err
+	}
+	if t == nil {
+		return app.Errorf("Ticket #%d not found.", d.Int("ticket"))
+	}
+	if t.Status == "open" {
+		return app.Errorf("That ticket is open: %s", discord.ChannelMention(t.ThreadID))
+	}
+	if other, err := m.query(e.Ctx, `WHERE guild_id = ? AND opener_id = ? AND status = 'open'`, int64(guildID), int64(t.OpenerID)); err != nil {
+		return err
+	} else if other != nil {
+		return app.Errorf("%s has another open ticket: %s", discord.UserMention(t.OpenerID), discord.ChannelMention(other.ThreadID))
+	}
+	if _, err := e.Client().Rest.UpdateChannel(t.ThreadID, discord.GuildThreadUpdate{Archived: app.Ptr(false), Locked: app.Ptr(false)}); app.IsNotFound(err) {
+		return app.Errorf("That ticket's thread was deleted, so it can't be reopened.")
+	} else if err != nil {
+		return fmt.Errorf("unarchive thread: %w", err)
+	}
+	if _, err := m.app.DB.ExecContext(e.Ctx, `UPDATE tickets SET status = 'open', closed_at = NULL WHERE id = ?`, t.ID); err != nil {
+		return err
+	}
+	if _, err := e.Client().Rest.CreateMessage(t.ThreadID, discord.MessageCreate{
+		Content:         fmt.Sprintf("🔓 %s, %s reopened this ticket.", discord.UserMention(t.OpenerID), e.User().Mention()),
+		AllowedMentions: &discord.AllowedMentions{Users: []snowflake.ID{t.OpenerID}},
+	}); err != nil {
+		m.app.Logger.Warn("announce reopened ticket", slog.Any("err", err), slog.Int64("ticket", t.ID))
+	}
+	return e.CreateMessage(app.Success("Reopened ticket #%d: %s", t.ID, discord.ChannelMention(t.ThreadID)))
 }
 
 // transcript renders the thread's messages oldest-first as plain text.

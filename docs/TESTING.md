@@ -160,6 +160,7 @@ Start this early: the occurrence rollover takes a few minutes.
 
 **Manage**
 - [ ] 4.15 `/event info event:` → autocomplete lists events. Pick one → embed with RSVPs.
+- [ ] 4.15a Click an RSVP button in that private reply → its list updates.
 - [ ] 4.16 `/event edit event:<daily> name:Renamed duration:5m reminders:none` → embed and Discord event update.
 - [ ] 4.16a `/event edit event:<daily> start:<another time>` → a public "moved from … to …" message whose RSVP buttons work, and earlier RSVPs are kept.
 - [ ] 4.16b In Discord's own Events list, edit the event's name and time → `/event info` shows them, and the event's channel gets a "moved from … to …" message with new RSVP buttons. Delete it there → a repeating event moves on to the next
@@ -340,6 +341,7 @@ section are private to whoever ran the command.
 - [ ] 13.6 Post a few messages and an attachment, then click **Close ticket** → "Ticket closed by …", and the thread is archived and locked.
   `#ticket-logs` gets an embed and a `ticket-N.txt` transcript with all messages in order.
 - [ ] 13.7 `/ticket close` outside a ticket thread → error.
+- [ ] 13.7a `/ticket reopen ticket:<number>` as support → the thread is open and unlocked again, and its opener is pinged. As member → refused.
 - [ ] 13.8 Member can open a new ticket after the old one is closed.
 
 ---
