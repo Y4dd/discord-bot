@@ -120,12 +120,6 @@ func (s *Scheduler) Cancel(ctx context.Context, id int64) error {
 	return err
 }
 
-// RetryFailed gives jobs of a type that were given up on another round of attempts, unless a newer job has their key.
-func (s *Scheduler) RetryFailed(ctx context.Context, jobType string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE OR IGNORE jobs SET status = 'pending', attempts = 0 WHERE type = ? AND status = 'failed'`, jobType)
-	return err
-}
-
 // CancelKey removes the job with the given key, if any, unless it is running. Returns whether a job was removed.
 func (s *Scheduler) CancelKey(ctx context.Context, key string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE key = ? AND status != 'running'`, key)
@@ -154,11 +148,17 @@ func (s *Scheduler) Pending(ctx context.Context, guildID snowflake.ID, jobType s
 	return scanJobs(rows)
 }
 
+// Recover gives jobs left "running" by a crash, and jobs that were given up on (Discord was down for hours, say),
+// a new round of attempts, unless a newer job has their key. So handlers must cope with running days late.
+func (s *Scheduler) Recover(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE OR IGNORE jobs SET status = 'pending', attempts = 0 WHERE status IN ('running', 'failed')`)
+	return err
+}
+
 // Run executes due jobs until ctx is cancelled.
 func (s *Scheduler) Run(ctx context.Context) {
-	// Jobs left "running" by a crash get another chance.
-	if _, err := s.db.ExecContext(ctx, `UPDATE jobs SET status = 'pending' WHERE status = 'running'`); err != nil {
-		s.logger.Error("reset running jobs", slog.Any("err", err))
+	if err := s.Recover(ctx); err != nil {
+		s.logger.Error("recover jobs", slog.Any("err", err))
 	}
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()

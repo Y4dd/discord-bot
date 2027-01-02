@@ -135,6 +135,28 @@ func TestRetryWithBackoffThenFail(t *testing.T) {
 	}
 }
 
+func TestRecoversFailedJobs(t *testing.T) {
+	s := newTestScheduler(t)
+	ran := make(chan string, 10)
+	s.Handle("x", func(_ context.Context, j Job) error { ran <- string(j.Payload); return nil })
+	if _, err := s.db.Exec(`INSERT INTO jobs (type, key, run_at, payload, status, attempts) VALUES
+		('x', 'a', 0, '"given up"', 'failed', 10), ('x', 'b', 0, '"replaced"', 'failed', 10), ('x', 'b', 0, '"newer"', 'pending', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s.RunDue(t.Context())
+	close(ran)
+	got := map[string]bool{}
+	for p := range ran {
+		got[p] = true
+	}
+	if len(got) != 2 || !got[`"given up"`] || !got[`"newer"`] {
+		t.Fatalf("ran %v, want the given up and the newer job", got)
+	}
+}
+
 func TestRecoversRunningJobsOnStart(t *testing.T) {
 	s := newTestScheduler(t)
 	ctx, cancel := context.WithCancel(context.Background())
