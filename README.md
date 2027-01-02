@@ -17,7 +17,7 @@ Add it to a server, run `/setup` and press the button: that's the whole setup. `
 | Onboarding | Welcome/goodbye messages with `{user}` `{username}` `{server}` `{count}` placeholders, auto-roles, and a verification button (`/verify-panel`). `/welcome-test` previews the welcome message. |
 | Self-roles | `/rolepanel create\|add\|remove\|delete`: button or dropdown panels, optionally exclusive (one role per panel) |
 | Engagement | `/rank` `/leaderboard` `/xp` (XP per message with cooldown, level-up reward roles), starboard (skips private and age-restricted channels), `/giveaway start\|end\|reroll`, `/poll` (native polls) |
-| Utility | `/remind me\|list\|cancel`, `/ticket panel\|close\|add` (private threads + transcripts), `/birthday set\|remove\|upcoming` (announced at 09:00 server time) |
+| Utility | `/remind me\|list\|cancel`, `/ticket panel\|close\|reopen\|add` (private threads + transcripts), `/birthday set\|remove\|upcoming` (announced at 09:00 server time) |
 | Requests | `/request` asks [Seerr](https://github.com/seerr-team/seerr) for a movie or show. Direct message only, and only for the users in `REQUEST_USER_IDS` |
 | AI | `/ask`, `/summarize` (up to 100 recent messages in the current channel). Answered by your own Ollama server. Replies are private, and the bot stores no prompts or replies. Tell your members before you turn this on, because `/summarize` sends their messages to that server. |
 | Personal | `/timezone set\|show\|clear`: your timezone for typing dates in events and reminders |

@@ -417,6 +417,9 @@ func testEventChanges(w *world) {
 		w.t.Errorf("after a new start: %+v, %d going", s, going())
 	}
 	w.clickOK(other, "/going") // the buttons on the new message work
+	w.ok(other, "/event info", obj{"event": 2})
+	w.says(w.clickOK(other, "/maybe"), "🤔 "+discord.UserMention(other.id)) // the private reply shows the change
+	w.clickOK(other, "/going")
 	w.ok(owner, "/event edit", obj{"event": 2, "repeat": "daily", "channel": lounge})
 	if s := series(); s.RRule != "FREQ=DAILY" || going() != 2 {
 		w.t.Errorf("after a new repeat: %+v", s)
@@ -762,6 +765,15 @@ func testTickets(w *world) {
 	if w.channels[thread]["locked"] != true {
 		w.t.Error("the thread isn't locked")
 	}
+	w.refused(w.run(member, support, "/ticket reopen", obj{"ticket": 1}), "Only support staff")
+	w.refused(w.run(owner, support, "/ticket reopen", obj{"ticket": 99}), "not found")
+	w.says(w.okIn(owner, support, "/ticket reopen", obj{"ticket": 1}), "Reopened ticket #1")
+	w.posted(thread, "reopened this ticket")
+	if ch := w.channels[thread]; ch["locked"] != false || ch["archived"] != false {
+		w.t.Errorf("the reopened thread is still closed: %v", ch)
+	}
+	w.refused(w.run(owner, support, "/ticket reopen", obj{"ticket": 1}), "is open")
+	w.clickOK(member, "/ticket-close/1") // its button works again
 
 	w.clickOK(member, "Open a ticket")
 	msg, _ = w.control("/ticket-close/2")
@@ -769,9 +781,12 @@ func testTickets(w *world) {
 	w.mu.Lock()
 	delete(w.channels, thread) // someone deletes the thread
 	w.mu.Unlock()
+	w.refused(w.run(owner, support, "/ticket reopen", obj{"ticket": 2}), "is open")
 	w.says(w.clickOK(member, "Open a ticket"), "Your ticket is open")
+	w.refused(w.run(owner, support, "/ticket reopen", obj{"ticket": 2}), "another open ticket")
 	msg, _ = w.control("/ticket-close/3")
 	w.okIn(owner, msg["channel_id"].(snowflake.ID), "/ticket close", obj{"reason": "done"})
+	w.refused(w.run(owner, support, "/ticket reopen", obj{"ticket": 2}), "was deleted")
 }
 
 func testBirthdays(w *world) {

@@ -665,6 +665,11 @@ func (m *Module) rsvp(_ discord.ButtonInteractionData, e *handler.ComponentEvent
 		return err
 	}
 	label := map[string]string{"going": "✅ You're going", "maybe": "🤔 Marked as maybe", "no": "❌ Marked as not going"}[status]
+	if e.Message.Flags.Has(discord.MessageFlagEphemeral) { // from /event info: only an answer can change it
+		return e.UpdateMessage(discord.MessageUpdate{
+			Content: app.Ptr(label + ".\n" + eventURL(s)), Embeds: &[]discord.Embed{m.seriesEmbed(e.Ctx, s)},
+		})
+	}
 	// Refresh the embed's RSVP list on the message the button belongs to.
 	_, _ = e.Client().Rest.UpdateMessage(e.Channel().ID(), e.Message.ID, discord.MessageUpdate{
 		Embeds: &[]discord.Embed{m.seriesEmbed(e.Ctx, s)},
