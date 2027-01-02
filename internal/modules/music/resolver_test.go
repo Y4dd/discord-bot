@@ -24,6 +24,8 @@ func TestClassify(t *testing.T) {
 		{"spotify:track:4uLU6hMCjMI75M1A2tKUQC", SourceSpotify, "track", "4uLU6hMCjMI75M1A2tKUQC"},
 		{"https://open.spotify.com/artist/xyz", SourceSpotify, "", ""},
 		{"https://artist.bandcamp.com/track/x", SourceURL, "", ""},
+		{"https://api-v2.soundcloud.com/tracks/1", SourceURL, "", ""}, // what playlists list
+		{"https://youtube.com.evil.example/x", SourceRefused, "", ""},
 		{"https://example.com/song.mp3", SourceRefused, "", ""},
 		{"http://127.0.0.1:8080/", SourceRefused, "", ""},
 		{"http://notbandcamp.com/", SourceRefused, "", ""},

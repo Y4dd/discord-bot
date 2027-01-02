@@ -115,9 +115,15 @@ func (m *Module) destroy(guildID snowflake.ID) {
 	m.mu.Lock()
 	p := m.players[guildID]
 	delete(m.players, guildID)
+	if p != nil {
+		m.joining[guildID] = true // a session started now would get the connection that is being closed
+	}
 	m.mu.Unlock()
 	if p != nil {
 		p.shutdown()
+		m.mu.Lock()
+		delete(m.joining, guildID)
+		m.mu.Unlock()
 	}
 }
 
@@ -138,7 +144,7 @@ func (m *Module) join(ctx context.Context, guildID, channelID, textChannel snowf
 	}
 	if m.joining[guildID] {
 		m.mu.Unlock()
-		return nil, app.Errorf("I'm still connecting, try again in a moment.")
+		return nil, app.Errorf("I'm still connecting or leaving. Try again in a moment.")
 	}
 	m.joining[guildID] = true
 	m.mu.Unlock()

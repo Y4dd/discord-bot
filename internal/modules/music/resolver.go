@@ -54,7 +54,7 @@ type Classified struct {
 
 // linkHosts are the other sites (and their subdomains) links may point to. yt-dlp would fetch any address,
 // which would let members reach web pages and devices on the bot's own network.
-var linkHosts = []string{"bandcamp.com", "mixcloud.com", "twitch.tv", "vimeo.com"}
+var linkHosts = []string{"bandcamp.com", "mixcloud.com", "soundcloud.com", "twitch.tv", "vimeo.com", "youtube.com"}
 
 var spotifyURI = regexp.MustCompile(`^spotify:(track|album|playlist):([A-Za-z0-9]+)$`)
 

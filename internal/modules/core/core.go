@@ -6,7 +6,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/disgoorg/disgo/discord"
@@ -19,7 +18,7 @@ import (
 
 type Module struct {
 	app     *app.App
-	setupMu sync.Mutex // one recommended setup at a time, so a double click can't create channels twice
+	setupMu app.GuildLocks // one recommended setup at a time per server, so a double click can't create channels twice
 	// Modules are the features /help lists. Set by modules.All.
 	Modules []app.Module
 }

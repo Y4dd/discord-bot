@@ -293,11 +293,15 @@ func (m *Module) announce(g *giveaway, entries int, prefix string, winners []sno
 	if len(winners) > 0 {
 		text = fmt.Sprintf("%s🎉 Congratulations %s! You won **%s**!", prefix, mentions(winners), g.Prize)
 	}
-	_, err := m.app.Client.Rest.CreateMessage(g.ChannelID, discord.MessageCreate{
-		Content:          text,
-		AllowedMentions:  &discord.AllowedMentions{Users: winners},
-		MessageReference: &discord.MessageReference{MessageID: &g.MessageID, FailIfNotExists: false},
-	})
+	msg := discord.MessageCreate{
+		Content: text, AllowedMentions: &discord.AllowedMentions{Users: winners},
+		MessageReference: &discord.MessageReference{MessageID: &g.MessageID},
+	}
+	_, err := m.app.Client.Rest.CreateMessage(g.ChannelID, msg)
+	if app.IsInvalid(err) { // the giveaway's message was deleted, so there is nothing to reply to
+		msg.MessageReference = nil
+		_, err = m.app.Client.Rest.CreateMessage(g.ChannelID, msg)
+	}
 	return err
 }
 
@@ -348,13 +352,15 @@ func (m *Module) reroll(d discord.SlashCommandInteractionData, e *handler.Comman
 		return err
 	}
 	var kept []snowflake.ID
+	n := g.Winners
 	if u, ok := d.OptUser("replace"); ok {
 		if !slices.Contains(g.WinnerIDs, u.ID) {
 			return app.Errorf("%s didn't win that giveaway.", u.Mention())
 		}
 		kept = slices.DeleteFunc(slices.Clone(g.WinnerIDs), func(id snowflake.ID) bool { return id == u.ID })
+		n = 1
 	}
-	fresh := pick(entries, g.Winners-len(kept), g.WinnerIDs)
+	fresh := pick(entries, n, g.WinnerIDs)
 	if len(fresh) == 0 {
 		return app.Errorf("There are no other entrants to pick from.")
 	}

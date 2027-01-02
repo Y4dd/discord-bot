@@ -160,7 +160,8 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	guilds := []guildInfo{}
-	for g := range s.app.Client.Caches.Guilds() {
+	// Collected first: the loop holds the cache's lock, and looking at the cache again inside it can deadlock the bot.
+	for _, g := range slices.Collect(s.app.Client.Caches.Guilds()) {
 		member, err := s.member(r.Context(), g.ID, userID)
 		if err != nil {
 			s.fail(w, r, g.ID, err)

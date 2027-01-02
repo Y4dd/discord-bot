@@ -330,6 +330,10 @@ func (w *world) serve(r *http.Request, p []string, body obj, files int) (int, an
 			return missing(10003)
 		}
 		w.checkMessage(body, true, files)
+		if ref, ok := body["message_reference"].(obj); ok && ref["fail_if_not_exists"] != false &&
+			!slices.ContainsFunc(w.messages, func(m obj) bool { return fmt.Sprint(m["id"]) == ref["message_id"] }) {
+			return 400, obj{"code": 50035, "message": "Unknown message"}
+		}
 		return 200, w.store(id(1), body, selfID)
 	case "GET channels messages 3":
 		before, _ := snowflake.Parse(r.URL.Query().Get("before"))

@@ -36,6 +36,26 @@ func TestIntegrationResolve(t *testing.T) {
 	}
 }
 
+// Every track of a playlist must be from a site the bot plays.
+func TestIntegrationPlaylists(t *testing.T) {
+	m := testModule()
+	for _, in := range []string{
+		"https://soundcloud.com/forss/sets/soulhack",
+		"https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI",
+	} {
+		tracks, _, err := m.resolver.Resolve(context.Background(), in, false, 1)
+		if err != nil || len(tracks) < 2 {
+			t.Errorf("Resolve(%q) = %d tracks, %v", in, len(tracks), err)
+		}
+		for _, tr := range tracks {
+			if Classify(tr.Playable).Source == SourceRefused {
+				t.Errorf("%s would be refused", tr.Playable)
+			}
+		}
+		t.Logf("%s → %d tracks", in, len(tracks))
+	}
+}
+
 func TestIntegrationStream(t *testing.T) {
 	m := testModule()
 	cases := []struct {

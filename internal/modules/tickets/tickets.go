@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/disgoorg/disgo/discord"
@@ -26,7 +25,7 @@ const maxTranscriptMessages = 2000
 
 type Module struct {
 	app    *app.App
-	openMu sync.Mutex // one at a time, so a double click can't open two tickets
+	openMu app.GuildLocks // one at a time, so a double click can't open two tickets
 }
 
 func New(a *app.App) *Module { return &Module{app: a} }
@@ -122,8 +121,7 @@ func (m *Module) open(_ discord.ButtonInteractionData, e *handler.ComponentEvent
 	if err := e.DeferCreateMessage(true); err != nil {
 		return err
 	}
-	m.openMu.Lock()
-	defer m.openMu.Unlock()
+	defer m.openMu.Lock(guildID)()
 	if existing, err := m.query(e.Ctx, `WHERE guild_id = ? AND opener_id = ? AND status = 'open'`, int64(guildID), int64(user.ID)); err != nil {
 		return err
 	} else if existing != nil {

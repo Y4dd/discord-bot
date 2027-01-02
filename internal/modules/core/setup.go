@@ -127,8 +127,7 @@ func (m *Module) applySetup(_ discord.ButtonInteractionData, e *handler.Componen
 	if err := e.DeferUpdateMessage(); err != nil {
 		return err
 	}
-	m.setupMu.Lock()
-	defer m.setupMu.Unlock()
+	defer m.setupMu.Lock(*e.GuildID())()
 	steps, err := m.plan(e.Ctx, *e.GuildID(), e.User().ID)
 	if err != nil {
 		return err

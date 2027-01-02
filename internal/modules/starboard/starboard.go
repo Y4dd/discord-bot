@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
-	"sync"
 
 	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/cache"
@@ -23,7 +23,7 @@ import (
 
 type Module struct {
 	app *app.App
-	mu  sync.Mutex // serializes updates so concurrent reactions don't create duplicate posts
+	mu  app.GuildLocks // serializes updates so concurrent reactions don't create duplicate posts
 }
 
 func New(a *app.App) *Module { return &Module{app: a} }
@@ -73,8 +73,7 @@ func (m *Module) handle(guildID, channelID, messageID snowflake.ID, emoji discor
 		return
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.mu.Lock(guildID)()
 
 	msg, err := m.app.Client.Rest.GetMessage(channelID, messageID)
 	if err != nil {
@@ -145,7 +144,8 @@ func shareable(caches cache.Caches, channelID, starboardID snowflake.ID) bool {
 		m := discord.Member{GuildID: guildID, RoleIDs: []snowflake.ID{role}}
 		return caches.MemberPermissionsInChannel(ch, m).Has(discord.PermissionViewChannel)
 	}
-	for role := range caches.Roles(guildID) { // includes @everyone
+	// Collected first: the loop holds the cache's lock, and sees takes it again, which can deadlock the bot.
+	for _, role := range slices.Collect(caches.Roles(guildID)) { // includes @everyone
 		if !role.Managed && sees(board, role.ID) && !sees(source, role.ID) {
 			return false
 		}

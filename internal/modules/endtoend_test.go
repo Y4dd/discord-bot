@@ -453,6 +453,27 @@ func testGiveaways(w *world) {
 	}
 	w.ok(owner, "/giveaway end", obj{"giveaway": 2})
 	w.posted(general, "No one entered")
+
+	w.ok(owner, "/giveaway start", obj{"prize": "Hat", "duration": "1h", "winners": 2})
+	for _, p := range []*person{member, other, owner} {
+		w.clickOK(p, "Enter")
+	}
+	msg, _ := w.control("/giveaway-enter/3")
+	w.mu.Lock()
+	w.messages = slices.DeleteFunc(w.messages, func(m obj) bool { return m["id"] == msg["id"] })
+	w.mu.Unlock()
+	w.due("giveaways.end") // the winners are announced even though the giveaway's message is gone
+	w.posted(general, "You won **Hat**")
+	var winners string
+	if err := w.app.DB.QueryRow(`SELECT winner_ids FROM giveaways WHERE id = 3`).Scan(&winners); err != nil {
+		w.t.Fatal(err)
+	}
+	for _, p := range []*person{member, other, owner} {
+		if strings.Contains(winners, p.id.String()) {
+			w.ok(owner, "/giveaway reroll", obj{"giveaway": 3, "replace": p})
+			break
+		}
+	}
 }
 
 func testReminders(w *world) {

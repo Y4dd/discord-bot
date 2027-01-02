@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
@@ -104,6 +105,11 @@ func (m *Module) PlayPlaylist(ctx context.Context, r PlayRequest, pl *Playlist) 
 }
 
 func (m *Module) enqueue(ctx context.Context, r PlayRequest, tracks []Track) (*PlayResult, error) {
+	// Playlists may hold links from before they were limited to known sites.
+	tracks = slices.DeleteFunc(tracks, func(t Track) bool { return Classify(t.Playable).Source == SourceRefused })
+	if len(tracks) == 0 {
+		return nil, app.Errorf("Those links are from a site I no longer play.")
+	}
 	p, err := m.join(ctx, r.GuildID, r.VoiceChannel, r.TextChannel)
 	if err != nil {
 		return nil, err

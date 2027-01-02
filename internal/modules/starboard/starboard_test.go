@@ -3,7 +3,9 @@ package starboard
 import (
 	"encoding/json"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/disgoorg/disgo/cache"
 	"github.com/disgoorg/disgo/discord"
@@ -68,5 +70,39 @@ func TestShareable(t *testing.T) {
 		if got := shareable(caches, c.from, c.board); got != c.want {
 			t.Errorf("%s: shareable = %v", c.name, got)
 		}
+	}
+}
+
+// Reading the role cache inside a loop over it hangs the whole bot as soon as a role changes meanwhile.
+func TestShareableWhileRolesChange(t *testing.T) {
+	caches := cache.New(cache.WithCaches(cache.FlagsAll))
+	for _, id := range []snowflake.ID{10, 20} {
+		var ch discord.UnmarshalChannel
+		if err := json.Unmarshal(fmt.Appendf(nil, `{"id":"%d","type":0,"guild_id":"1","name":"c"}`, id), &ch); err != nil {
+			t.Fatal(err)
+		}
+		caches.AddChannel(ch.Channel.(discord.GuildChannel))
+	}
+	for id := range 50 {
+		caches.AddRole(discord.Role{ID: snowflake.ID(id + 1), GuildID: 1, Permissions: discord.PermissionViewChannel})
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for i := range 3000 {
+					shareable(caches, 10, 20)
+					caches.AddRole(discord.Role{ID: snowflake.ID(i%50 + 1), GuildID: 1})
+				}
+			})
+		}
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("deadlock")
 	}
 }
