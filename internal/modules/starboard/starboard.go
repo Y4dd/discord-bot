@@ -172,7 +172,12 @@ func starEmbed(msg *discord.Message) discord.Embed {
 		Color:       0xFFAC33,
 		Timestamp:   &msg.CreatedAt,
 	}
+	spoiler := false
 	for _, a := range msg.Attachments {
+		if strings.HasPrefix(a.Filename, "SPOILER_") || a.Flags.Has(discord.AttachmentFlagIsSpoiler) {
+			spoiler = true // an embed can't blur an image
+			continue
+		}
 		if a.ContentType != nil && strings.HasPrefix(*a.ContentType, "image/") {
 			e.Image = &discord.EmbedResource{URL: a.URL}
 			break
@@ -180,6 +185,9 @@ func starEmbed(msg *discord.Message) discord.Embed {
 	}
 	if e.Description == "" && e.Image == nil && len(msg.Embeds) > 0 {
 		e.Description = msg.Embeds[0].Description
+	}
+	if spoiler {
+		e.Footer = &discord.EmbedFooter{Text: "Has a spoiler attachment. Jump to the message to see it."}
 	}
 	return e
 }

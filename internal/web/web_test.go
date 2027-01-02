@@ -3,6 +3,7 @@ package web_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/Y4dd/jester/internal/modules/moderation"
@@ -268,6 +270,46 @@ func TestSettings(t *testing.T) {
 	if after := jsonString(get()); after != before {
 		t.Errorf("a rejected change was saved:\n%s\n%s", before, after)
 	}
+}
+
+// Members don't get to see what happens in channels hidden from them.
+func TestHiddenChannels(t *testing.T) {
+	c := setup(t)
+	check := func(who snowflake.ID, events, giveaways int) {
+		t.Helper()
+		got := c.as(who).want(200, "GET", guild+"/events", "")
+		overview := c.as(who).want(200, "GET", guild+"/overview", "")["events"].([]any)
+		if e, g := len(got["events"].([]any)), len(got["giveaways"].([]any)); e != events || g != giveaways || len(overview) != events {
+			t.Errorf("%d sees %d events (%d on the overview) and %d giveaways, want %d and %d", who, e, len(overview), g, events, giveaways)
+		}
+	}
+	put := func(id snowflake.ID, typ int, extra string) {
+		var ch discord.UnmarshalChannel
+		if err := json.Unmarshal(fmt.Appendf(nil, `{"id":"%d","guild_id":"%d","name":"x","type":%d%s}`, id, demo.Guild, typ, extra), &ch); err != nil {
+			t.Fatal(err)
+		}
+		c.env.App.Client.Caches.AddChannel(ch.Channel.(discord.GuildChannel))
+	}
+	hidden := fmt.Sprintf(`,"permission_overwrites":[{"id":"%d","type":0,"allow":"0","deny":"%d"}]`, demo.Guild, int64(discord.PermissionViewChannel))
+
+	check(demo.Member, 2, 1)
+	put(demo.Lounge, 2, hidden)
+	put(demo.General, 0, hidden)
+	check(demo.Member, 1, 0) // the other event isn't in a channel
+	check(demo.Owner, 2, 1)
+
+	// The giveaway is in a thread.
+	const thread = 400000000000000050
+	if _, err := c.env.App.DB.Exec(`UPDATE giveaways SET channel_id = ?`, int64(thread)); err != nil {
+		t.Fatal(err)
+	}
+	put(thread, 11, fmt.Sprintf(`,"parent_id":"%d","thread_metadata":{}`, demo.General))
+	check(demo.Member, 1, 0)
+	put(demo.General, 0, "")
+	check(demo.Member, 1, 1)
+	put(thread, 12, fmt.Sprintf(`,"parent_id":"%d","thread_metadata":{}`, demo.General))
+	check(demo.Member, 1, 0)
+	check(demo.Owner, 2, 1)
 }
 
 func TestCases(t *testing.T) {

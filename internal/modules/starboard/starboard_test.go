@@ -106,3 +106,20 @@ func TestShareableWhileRolesChange(t *testing.T) {
 		t.Fatal("deadlock")
 	}
 }
+
+func TestSpoilersStayHidden(t *testing.T) {
+	image := func(name string, flags discord.AttachmentFlags) discord.Attachment {
+		typ := "image/png"
+		return discord.Attachment{Filename: name, URL: "https://x/" + name, ContentType: &typ, Flags: flags}
+	}
+	for _, hidden := range []discord.Attachment{image("SPOILER_a.png", 0), image("a.png", discord.AttachmentFlagIsSpoiler)} {
+		e := starEmbed(&discord.Message{Attachments: []discord.Attachment{hidden}})
+		if e.Image != nil || e.Footer == nil {
+			t.Errorf("%s: image %v, footer %v", hidden.Filename, e.Image, e.Footer)
+		}
+		e = starEmbed(&discord.Message{Attachments: []discord.Attachment{hidden, image("b.png", 0)}})
+		if e.Image == nil || e.Image.URL != "https://x/b.png" {
+			t.Errorf("%s: the image that isn't a spoiler is missing", hidden.Filename)
+		}
+	}
+}

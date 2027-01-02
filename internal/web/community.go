@@ -32,7 +32,7 @@ func (s *Server) overview(r *request) (any, error) {
 	}
 	out["in_voice"] = listening
 
-	upcoming, err := s.upcoming(r.Context(), r.guildID)
+	upcoming, err := s.upcoming(r)
 	if err != nil {
 		return nil, err
 	}
@@ -125,13 +125,37 @@ type eventJSON struct {
 	URL         string    `json:"url,omitempty"`
 }
 
-func (s *Server) upcoming(ctx context.Context, guildID snowflake.ID) ([]eventJSON, error) {
+// canSee reports whether the signed-in member can see a channel in Discord.
+func (s *Server) canSee(r *request, channelID snowflake.ID) bool {
+	caches := s.app.Client.Caches
+	need := discord.PermissionViewChannel
+	ch, ok := caches.Channel(channelID)
+	if !ok {
+		return false
+	}
+	if t, isThread := ch.(discord.GuildThread); isThread { // threads inherit permissions from their channel
+		if ch.Type() == discord.ChannelTypeGuildPrivateThread {
+			need |= discord.PermissionManageThreads
+		}
+		if ch, ok = caches.Channel(*t.ParentID()); !ok {
+			return false
+		}
+	}
+	return caches.MemberPermissionsInChannel(ch, r.member.Member).Has(need)
+}
+
+// upcoming lists the events the member can see, like Discord does.
+func (s *Server) upcoming(r *request) ([]eventJSON, error) {
+	ctx, guildID := r.Context(), r.guildID
 	list, err := s.events.Active(ctx, guildID)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]eventJSON, len(list))
-	for i, e := range list {
+	out := []eventJSON{}
+	for _, e := range list {
+		if e.ChannelID != 0 && !s.canSee(r, e.ChannelID) {
+			continue
+		}
 		rsvps, err := s.events.RSVPs(ctx, e.ID, e.NextStart)
 		if err != nil {
 			return nil, err
@@ -140,14 +164,15 @@ func (s *Server) upcoming(ctx context.Context, guildID snowflake.ID) ([]eventJSO
 		if e.ChannelID != 0 {
 			where = s.channelName(e.ChannelID)
 		}
-		out[i] = eventJSON{ID: e.ID, Name: e.Name, Description: e.Description, Where: where, Start: e.NextStart, End: e.NextEnd(),
+		ev := eventJSON{ID: e.ID, Name: e.Name, Description: e.Description, Where: where, Start: e.NextStart, End: e.NextEnd(),
 			Going: len(rsvps["going"]), Maybe: len(rsvps["maybe"])}
 		if e.RRule != "" {
-			out[i].Repeats = events.DescribeRecurrence(e.RRule)
+			ev.Repeats = events.DescribeRecurrence(e.RRule)
 		}
 		if e.DiscordEventID != 0 {
-			out[i].URL = "https://discord.com/events/" + guildID.String() + "/" + e.DiscordEventID.String()
+			ev.URL = "https://discord.com/events/" + guildID.String() + "/" + e.DiscordEventID.String()
 		}
+		out = append(out, ev)
 	}
 	return out, nil
 }
@@ -163,7 +188,7 @@ type giveawayJSON struct {
 }
 
 func (s *Server) listEvents(r *request) (any, error) {
-	upcoming, err := s.upcoming(r.Context(), r.guildID)
+	upcoming, err := s.upcoming(r)
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +207,9 @@ func (s *Server) listEvents(r *request) (any, error) {
 			return nil, err
 		}
 		ch := snowflake.ID(channel)
+		if !s.canSee(r, ch) {
+			continue
+		}
 		g.EndsAt, g.Channel = time.Unix(ends, 0), s.channelName(ch)
 		g.URL = "https://discord.com/channels/" + r.guildID.String() + "/" + ch.String() + "/" + snowflake.ID(msg).String()
 		giveaways = append(giveaways, g)
