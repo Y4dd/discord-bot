@@ -4,13 +4,16 @@ package roles
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/disgo/handler"
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
@@ -105,6 +108,60 @@ func (m *Module) Register(r handler.Router) {
 	r.ButtonComponent("/role-toggle/{panel}/{role}", m.toggle)
 	r.SelectMenuComponent("/role-select/{panel}", m.selectRoles)
 	r.ButtonComponent("/role-choose/{panel}", m.choose)
+}
+
+// Listeners take deleted roles off the panels, also those deleted while the bot was offline. /rolepanel remove can't
+// do it, because Discord no longer offers such a role to pick.
+func (m *Module) Listeners() []bot.EventListener {
+	prune := func(guildID snowflake.ID) {
+		if err := m.prune(context.Background(), guildID); err != nil {
+			m.app.Logger.Warn("take deleted roles off panels", slog.Any("err", err), slog.String("guild", guildID.String()))
+		}
+	}
+	return []bot.EventListener{
+		app.AsyncListener(m.app.Logger, func(e *events.RoleDelete) { prune(e.GuildID) }),
+		app.AsyncListener(m.app.Logger, func(e *events.GuildReady) { prune(e.GuildID) }),
+	}
+}
+
+func (m *Module) prune(ctx context.Context, guildID snowflake.ID) error {
+	exists := func(role snowflake.ID) bool { _, ok := m.app.Client.Caches.Role(guildID, role); return ok }
+	if !exists(guildID) { // not even @everyone: the roles aren't loaded
+		return nil
+	}
+	rows, err := m.app.DB.QueryContext(ctx,
+		`SELECT o.panel_id, o.role_id FROM role_panel_options o JOIN role_panels p ON p.id = o.panel_id WHERE p.guild_id = ?`, int64(guildID))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	gone := map[int64][]int64{} // panel -> roles
+	for rows.Next() {
+		var panel, role int64
+		if err := rows.Scan(&panel, &role); err != nil {
+			return err
+		}
+		if !exists(snowflake.ID(role)) {
+			gone[panel] = append(gone[panel], role)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var errs []error
+	for id, roles := range gone {
+		for _, role := range roles {
+			if _, err := m.app.DB.ExecContext(ctx, `DELETE FROM role_panel_options WHERE panel_id = ? AND role_id = ?`, id, role); err != nil {
+				return err
+			}
+		}
+		p, err := m.load(ctx, guildID, id)
+		if err == nil {
+			err = m.refresh(p)
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // ---- storage ----

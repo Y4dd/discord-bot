@@ -289,6 +289,9 @@ func (m *Module) escalate(e *handler.CommandEvent, target discord.Member, warnin
 	case cfg.WarnTimeoutAt > 0 && warnings >= cfg.WarnTimeoutAt:
 		d := time.Duration(max(cfg.WarnTimeoutMinutes, 1)) * time.Minute
 		until := time.Now().Add(d)
+		if now := target.CommunicationDisabledUntil; now != nil && now.After(until) {
+			return "🔇 Already timed out until " + app.Timestamp(*now, "f") + ", which is longer than the automatic timeout."
+		}
 		if _, err := m.app.Client.Rest.UpdateMember(guildID, target.User.ID,
 			discord.MemberUpdate{CommunicationDisabledUntil: omit.New(&until)}, rest.WithReason(autoReason)); err != nil {
 			return "Escalation timeout failed: " + app.Explain(err).Message

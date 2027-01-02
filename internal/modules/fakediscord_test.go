@@ -73,6 +73,7 @@ type person struct {
 	perms discord.Permissions
 	roles []snowflake.ID
 	noDMs bool
+	quiet *time.Time // timed out until then
 }
 
 // slowCalls is how many requests a handler may make before it answers. With more, a slow moment at Discord makes
@@ -537,7 +538,7 @@ func (p *person) json() obj {
 		roles[i] = r.String()
 	}
 	return obj{"user": obj{"id": p.id, "username": p.name, "discriminator": "0", "bot": p.id == selfID}, "roles": roles, "joined_at": "2026-01-01T00:00:00Z",
-		"permissions": fmt.Sprint(int64(p.perms)), "deaf": false, "mute": false, "flags": 0}
+		"permissions": fmt.Sprint(int64(p.perms)), "deaf": false, "mute": false, "flags": 0, "communication_disabled_until": p.quiet}
 }
 
 func (w *world) store(channel snowflake.ID, body obj, author snowflake.ID) obj {

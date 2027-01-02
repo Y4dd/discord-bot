@@ -195,6 +195,12 @@ func testModeration(w *world) {
 	w.refused(w.run(owner, general, "/case show", obj{"case": 999}), "not found")
 	w.says(w.ok(owner, "/case clear", obj{"user": member}), "Revoked 1 warning ")
 	w.posted(modLog, "revoked 1 warning of")
+	tomorrow := time.Now().Add(24 * time.Hour)
+	member.quiet = &tomorrow // by a moderator, for longer than the automatic timeout
+	warn()
+	w.says(warn(), "Already timed out until")
+	member.quiet = nil
+	w.ok(owner, "/case clear", obj{"user": member})
 	banAt := func(n int) (old int) {
 		if _, err := w.app.Settings.Update(w.t.Context(), guildID, func(s *guildcfg.Settings) { old, s.WarnBanAt = s.WarnBanAt, n }); err != nil {
 			w.t.Fatal(err)
@@ -436,6 +442,22 @@ func testRoles(w *world) {
 	if len(member.roles) != 2 {
 		w.t.Errorf("roles after choosing both = %v", member.roles)
 	}
+	// Blue is deleted. Nobody can pick it for /rolepanel remove any more.
+	deleted, _ := w.client.Caches.Role(guildID, blue)
+	w.client.Caches.RemoveRole(guildID, blue)
+	w.client.EventManager.DispatchEvent(&events.RoleDelete{GenericRole: &events.GenericRole{
+		GenericEvent: events.NewGenericEvent(w.client, 0, 0), GuildID: guildID, RoleID: blue, Role: deleted}})
+	w.eventually("the deleted role to leave the panels", func() bool {
+		var left, others int
+		if err := w.app.DB.QueryRow(`SELECT COUNT(*) FILTER (WHERE role_id = ?1), COUNT(*) FILTER (WHERE role_id != ?1) FROM role_panel_options`, int64(blue)).Scan(&left, &others); err != nil {
+			w.t.Fatal(err)
+		}
+		_, menu := w.control("/role-select/2")
+		return left == 0 && others == 3 && menu != nil && !strings.Contains(string(encode(menu)), "Blue") && strings.Contains(string(encode(menu)), "Red")
+	})
+	w.eventually("the deleted role to leave the settings", func() bool { return w.settings().BirthdayRole == 0 })
+	w.client.Caches.AddRole(deleted)
+	w.ok(owner, "/config birthdays", obj{"role": blue})
 	w.ok(owner, "/rolepanel delete", obj{"panel": 3})
 	w.ok(owner, "/rolepanel delete", obj{"panel": 1})
 	w.ok(owner, "/rolepanel delete", obj{"panel": 2})
