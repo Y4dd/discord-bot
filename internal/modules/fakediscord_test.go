@@ -103,7 +103,7 @@ type world struct {
 	errors    int // error replies shown so far
 	asked     int // calls made before the current interaction
 	playing   bool
-	noEvents  bool          // the bot may not create events
+	noEvents  bool // the bot may not create events
 	botLacks  discord.Permissions
 	noUnban   bool          // the bot may not lift bans
 	holdEdits chan struct{} // while set, edits of messages wait for it to close, as when there are too many
