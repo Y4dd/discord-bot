@@ -15,6 +15,11 @@ RUN GODAVE_DIR="$(go list -m -f '{{.Dir}}' github.com/disgoorg/godave)" && \
     NON_INTERACTIVE=1 SHELL=/bin/sh sh "$GODAVE_DIR/scripts/libdave_install.sh" "$LIBDAVE_VERSION" && \
     pkg-config --exists dave
 
+# yt-dlp changes often to keep up with YouTube; rebuild the image to update it.
+# This is the unpacked version: the single file unpacks itself into 85 MB of temporary files for every song.
+RUN curl -fsSL -o /tmp/yt-dlp.zip https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux.zip && \
+    unzip -q /tmp/yt-dlp.zip -d /opt/yt-dlp && chmod -R a+rX /opt/yt-dlp && chmod a+x /opt/yt-dlp/yt-dlp_linux
+
 COPY . .
 RUN CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o /out/bot ./cmd/bot
 
@@ -22,9 +27,8 @@ RUN CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o /out/bot ./cmd/bot
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg curl && rm -rf /var/lib/apt/lists/*
 
-# yt-dlp changes often to keep up with YouTube; rebuild the image to update it.
-RUN curl -fsSL -o /usr/local/bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux && \
-    chmod +x /usr/local/bin/yt-dlp
+COPY --from=build /opt/yt-dlp /opt/yt-dlp
+RUN ln -s /opt/yt-dlp/yt-dlp_linux /usr/local/bin/yt-dlp && yt-dlp --version
 # yt-dlp needs a JavaScript runtime for full YouTube support.
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 
