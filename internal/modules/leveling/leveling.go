@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,7 +20,7 @@ import (
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/jester/internal/app"
 )
 
 const (
@@ -53,11 +54,12 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 func (m *Module) Register(r handler.Router) {
 	r.SlashCommand("/rank", m.rank)
 	r.SlashCommand("/leaderboard", m.leaderboard)
+	r.ButtonComponent("/leaderboard-page/{page}", m.leaderboardPage)
 	r.SlashCommand("/xp", m.adjust)
 }
 
 func (m *Module) Listeners() []bot.EventListener {
-	return []bot.EventListener{bot.NewListenerFunc(m.onMessage)}
+	return []bot.EventListener{app.AsyncListener(m.app.Logger, m.onMessage)}
 }
 
 func (m *Module) onMessage(e *events.GuildMessageCreate) {
@@ -196,11 +198,37 @@ func (m *Module) rank(d discord.SlashCommandInteractionData, e *handler.CommandE
 }
 
 func (m *Module) leaderboard(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
-	page := max(d.Int("page"), 1)
-	rows, err := m.app.DB.QueryContext(e.Ctx, `SELECT user_id, xp FROM member_xp WHERE guild_id = ? AND xp > 0 ORDER BY xp DESC LIMIT ? OFFSET ?`,
-		int64(*e.GuildID()), pageSize, (page-1)*pageSize)
+	embed, buttons, err := m.leaderboardMessage(e.Ctx, *e.GuildID(), d.Int("page"))
 	if err != nil {
 		return err
+	}
+	return e.CreateMessage(discord.MessageCreate{Embeds: []discord.Embed{embed}, Components: buttons,
+		AllowedMentions: &discord.AllowedMentions{}, Flags: discord.MessageFlagEphemeral})
+}
+
+func (m *Module) leaderboardPage(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
+	page, _ := strconv.Atoi(e.Vars["page"])
+	embed, buttons, err := m.leaderboardMessage(e.Ctx, *e.GuildID(), page)
+	if err != nil {
+		return err
+	}
+	return e.UpdateMessage(discord.MessageUpdate{Embeds: &[]discord.Embed{embed}, Components: &buttons})
+}
+
+func (m *Module) leaderboardMessage(ctx context.Context, guildID snowflake.ID, page int) (discord.Embed, []discord.LayoutComponent, error) {
+	var total int
+	if err := m.app.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM member_xp WHERE guild_id = ? AND xp > 0`, int64(guildID)).Scan(&total); err != nil {
+		return discord.Embed{}, nil, err
+	}
+	if total == 0 {
+		return discord.Embed{}, nil, app.Errorf("Nobody has earned XP yet. Admins can turn levels on with `/setup` or `/config leveling`.")
+	}
+	pages := (total + pageSize - 1) / pageSize
+	page = min(max(page, 1), pages)
+	rows, err := m.app.DB.QueryContext(ctx, `SELECT user_id, xp FROM member_xp WHERE guild_id = ? AND xp > 0 ORDER BY xp DESC, user_id LIMIT ? OFFSET ?`,
+		int64(guildID), pageSize, (page-1)*pageSize)
+	if err != nil {
+		return discord.Embed{}, nil, err
 	}
 	defer rows.Close()
 	var b strings.Builder
@@ -208,7 +236,7 @@ func (m *Module) leaderboard(d discord.SlashCommandInteractionData, e *handler.C
 	for rows.Next() {
 		var uid, xp int64
 		if err := rows.Scan(&uid, &xp); err != nil {
-			return err
+			return discord.Embed{}, nil, err
 		}
 		i++
 		level, _, _ := LevelFromXP(xp)
@@ -218,17 +246,8 @@ func (m *Module) leaderboard(d discord.SlashCommandInteractionData, e *handler.C
 		}
 		fmt.Fprintf(&b, "%s %s · level **%d** · %d XP\n", medal, discord.UserMention(snowflake.ID(uid)), level, xp)
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if b.Len() == 0 {
-		return e.CreateMessage(app.Ephemeral("No one on this page yet."))
-	}
-	return e.CreateMessage(discord.MessageCreate{
-		Embeds:          []discord.Embed{{Title: "Leaderboard", Description: b.String(), Color: app.ColorInfo, Footer: &discord.EmbedFooter{Text: fmt.Sprintf("Page %d", page)}}},
-		AllowedMentions: &discord.AllowedMentions{},
-		Flags:           discord.MessageFlagEphemeral,
-	})
+	return discord.Embed{Title: "Leaderboard", Description: b.String(), Color: app.ColorInfo,
+		Footer: &discord.EmbedFooter{Text: fmt.Sprintf("Page %d/%d", page, pages)}}, app.Pager("/leaderboard-page", page, pages), rows.Err()
 }
 
 func (m *Module) adjust(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {

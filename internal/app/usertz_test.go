@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Y4dd/discord-bot/internal/db"
-	"github.com/Y4dd/discord-bot/internal/guildcfg"
-	"github.com/Y4dd/discord-bot/internal/usercfg"
+	"github.com/Y4dd/jester/internal/db"
+	"github.com/Y4dd/jester/internal/guildcfg"
+	"github.com/Y4dd/jester/internal/usercfg"
 )
 
 func TestUserTimezoneFallback(t *testing.T) {

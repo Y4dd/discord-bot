@@ -1,4 +1,4 @@
-module github.com/Y4dd/discord-bot
+module github.com/Y4dd/jester
 
 go 1.26.0
 

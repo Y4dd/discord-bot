@@ -27,7 +27,8 @@ const (
 	SourceSoundCloud Source = "soundcloud"
 	SourceSpotify    Source = "spotify"
 	SourceSearch     Source = "search"
-	SourceURL        Source = "url"
+	SourceURL        Source = "url" // another site in linkHosts
+	SourceRefused    Source = ""    // a link to anywhere else
 )
 
 // Track is a queue entry. Playable is what yt-dlp is given at play time:
@@ -39,6 +40,7 @@ type Track struct {
 	URL       string // link shown to users
 	Playable  string
 	Duration  time.Duration
+	Live      bool // not stored in playlists
 	Source    Source
 	Requester snowflake.ID
 }
@@ -49,6 +51,10 @@ type Classified struct {
 	SpotifyKind string
 	SpotifyID   string
 }
+
+// linkHosts are the other sites (and their subdomains) links may point to. yt-dlp would fetch any address,
+// which would let members reach web pages and devices on the bot's own network.
+var linkHosts = []string{"bandcamp.com", "mixcloud.com", "twitch.tv", "vimeo.com"}
 
 var spotifyURI = regexp.MustCompile(`^spotify:(track|album|playlist):([A-Za-z0-9]+)$`)
 
@@ -79,7 +85,12 @@ func Classify(input string) Classified {
 		}
 		return Classified{Source: SourceSpotify}
 	}
-	return Classified{Source: SourceURL}
+	for _, h := range linkHosts {
+		if host == h || strings.HasSuffix(host, "."+h) {
+			return Classified{Source: SourceURL}
+		}
+	}
+	return Classified{Source: SourceRefused}
 }
 
 type Resolver struct {
@@ -109,6 +120,8 @@ func (r *Resolver) Resolve(ctx context.Context, input string, fullPlaylist bool,
 		err      error
 	)
 	switch c.Source {
+	case SourceRefused:
+		err = errors.New("links from that site aren't supported. Use YouTube, SoundCloud, Spotify, Bandcamp, Mixcloud, Twitch or Vimeo")
 	case SourceSpotify:
 		tracks, playlist, err = r.resolveSpotify(ctx, c)
 	case SourceSearch:
@@ -140,6 +153,7 @@ type ytdlpEntry struct {
 	WebpageURL string       `json:"webpage_url"`
 	Duration   float64      `json:"duration"`
 	IEKey      string       `json:"ie_key"`
+	LiveStatus string       `json:"live_status"`
 	Entries    []ytdlpEntry `json:"entries"`
 }
 
@@ -183,7 +197,7 @@ func (r *Resolver) ytdlpInfo(ctx context.Context, target string, src Source, ful
 			s = SourceYouTube
 		}
 		return Track{Title: orDefault(e.Title, link), URL: link, Playable: link,
-			Duration: time.Duration(e.Duration * float64(time.Second)), Source: s}, true
+			Duration: time.Duration(e.Duration * float64(time.Second)), Live: e.LiveStatus == "is_live", Source: s}, true
 	}
 	if info.Type == "playlist" || len(info.Entries) > 0 {
 		var tracks []Track

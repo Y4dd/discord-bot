@@ -11,13 +11,14 @@ import (
 	"sync"
 
 	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/cache"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/disgo/handler"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/guildcfg"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/guildcfg"
 )
 
 type Module struct {
@@ -33,10 +34,10 @@ func (m *Module) Register(handler.Router)                      {}
 
 func (m *Module) Listeners() []bot.EventListener {
 	return []bot.EventListener{
-		bot.NewListenerFunc(func(e *events.GuildMessageReactionAdd) {
+		app.AsyncListener(m.app.Logger, func(e *events.GuildMessageReactionAdd) {
 			m.handle(e.GuildID, e.ChannelID, e.MessageID, e.Emoji)
 		}),
-		bot.NewListenerFunc(func(e *events.GuildMessageReactionRemove) {
+		app.AsyncListener(m.app.Logger, func(e *events.GuildMessageReactionRemove) {
 			m.handle(e.GuildID, e.ChannelID, e.MessageID, e.Emoji)
 		}),
 	}
@@ -105,7 +106,7 @@ func (m *Module) handle(guildID, channelID, messageID snowflake.ID, emoji discor
 			return
 		}
 		_, _ = m.app.DB.ExecContext(ctx, `UPDATE starboard_posts SET stars = ? WHERE source_message_id = ?`, stars, int64(messageID))
-	case stars >= cfg.StarThreshold():
+	case stars >= cfg.StarThreshold() && shareable(m.app.Client.Caches, channelID, cfg.StarboardChannel):
 		post, err := m.app.Client.Rest.CreateMessage(cfg.StarboardChannel, discord.MessageCreate{
 			Content:         content,
 			Embeds:          []discord.Embed{starEmbed(msg)},
@@ -120,6 +121,48 @@ func (m *Module) handle(guildID, channelID, messageID snowflake.ID, emoji discor
 			`INSERT INTO starboard_posts (guild_id, source_channel_id, source_message_id, starboard_message_id, stars) VALUES (?, ?, ?, ?, ?)`,
 			int64(guildID), int64(channelID), int64(messageID), int64(post.ID), stars)
 	}
+}
+
+// shareable reports whether a message from channelID may be reposted to the starboard: it must not come from
+// an age-restricted channel (unless the starboard is one too), nor from one that some role can't see although
+// it sees the starboard. Comparing the two works on servers that hide everything from new members as well.
+func shareable(caches cache.Caches, channelID, starboardID snowflake.ID) bool {
+	source, ok := caches.Channel(channelID)
+	board, boardOK := caches.Channel(starboardID)
+	if !ok || !boardOK || source.Type() == discord.ChannelTypeGuildPrivateThread {
+		return false // better to miss a post than to leak one
+	}
+	if t, isThread := source.(discord.GuildThread); isThread { // threads inherit both from their channel
+		if source, ok = caches.Channel(*t.ParentID()); !ok {
+			return false
+		}
+	}
+	if ageRestricted(source) && !ageRestricted(board) {
+		return false
+	}
+	guildID := source.GuildID()
+	sees := func(ch discord.GuildChannel, role snowflake.ID) bool {
+		m := discord.Member{GuildID: guildID, RoleIDs: []snowflake.ID{role}}
+		return caches.MemberPermissionsInChannel(ch, m).Has(discord.PermissionViewChannel)
+	}
+	for role := range caches.Roles(guildID) { // includes @everyone
+		if !role.Managed && sees(board, role.ID) && !sees(source, role.ID) {
+			return false
+		}
+	}
+	return true
+}
+
+func ageRestricted(ch discord.GuildChannel) bool {
+	switch c := ch.(type) {
+	case discord.GuildForumChannel:
+		return c.NSFW
+	case discord.GuildMediaChannel:
+		return c.NSFW
+	case interface{ NSFW() bool }:
+		return c.NSFW()
+	}
+	return false
 }
 
 func starEmbed(msg *discord.Message) discord.Embed {

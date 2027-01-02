@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,8 +19,8 @@ import (
 	"github.com/disgoorg/disgo/voice"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/guildcfg"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/guildcfg"
 )
 
 const queuePageSize = 10
@@ -58,7 +59,8 @@ func guildCmd(name, desc string, opts ...discord.ApplicationCommandOption) disco
 }
 
 func (m *Module) Commands() []discord.ApplicationCommandCreate {
-	return append(m.queueCommands(),
+	return []discord.ApplicationCommandCreate{
+		queueCommand(),
 		m.playlistCommand(),
 		guildCmd("play", "Play a song or playlist from YouTube, SoundCloud or Spotify, or search YouTube",
 			discord.ApplicationCommandOptionString{Name: "query", Description: "URL or search terms", Required: true, MaxLength: app.Ptr(500)},
@@ -68,8 +70,6 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 		guildCmd("pause", "Pause playback"),
 		guildCmd("resume", "Resume playback"),
 		guildCmd("stop", "Stop playback, clear the queue and leave"),
-		guildCmd("queue", "Show the queue",
-			discord.ApplicationCommandOptionInt{Name: "page", Description: "Page number", MinValue: app.Ptr(1)}),
 		guildCmd("nowplaying", "Show the current track"),
 		guildCmd("seek", "Jump to a position in the current track",
 			discord.ApplicationCommandOptionString{Name: "position", Description: "e.g. 1:30 or 90", Required: true}),
@@ -80,7 +80,7 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 		guildCmd("shuffle", "Shuffle the queue"),
 		guildCmd("volume", "Set the volume",
 			discord.ApplicationCommandOptionInt{Name: "percent", Description: "0-200", Required: true, MinValue: app.Ptr(0), MaxValue: app.Ptr(200)}),
-	)
+	}
 }
 
 func (m *Module) Register(r handler.Router) {
@@ -89,7 +89,6 @@ func (m *Module) Register(r handler.Router) {
 	r.SlashCommand("/pause", m.control(m.pause(true)))
 	r.SlashCommand("/resume", m.control(m.pause(false)))
 	r.SlashCommand("/stop", m.control(m.stop))
-	r.SlashCommand("/queue", m.showQueue)
 	r.SlashCommand("/nowplaying", m.nowPlaying)
 	r.SlashCommand("/seek", m.control(m.seek))
 	r.SlashCommand("/loop", m.control(m.loop))
@@ -186,10 +185,10 @@ func (m *Module) onVoiceState(e *events.GuildVoiceStateUpdate) {
 	}
 	if e.VoiceState.UserID == m.app.Client.ID() {
 		if e.VoiceState.ChannelID == nil {
-			m.destroy(guildID) // disconnected (kicked from voice or channel deleted)
-		} else {
-			p.setChannel(*e.VoiceState.ChannelID) // possibly moved by a moderator
+			go m.destroy(guildID) // disconnected (kicked from voice or channel deleted); waits for Discord
+			return
 		}
+		p.setChannel(*e.VoiceState.ChannelID) // possibly moved by a moderator
 	}
 	p.SetAlone(m.listeners(guildID, p.Channel()) == 0)
 }
@@ -291,11 +290,8 @@ func (m *Module) checkDJ(ctx context.Context, guildID snowflake.ID, member *disc
 }
 
 func musicAccess(cfg guildcfg.Settings, perms discord.Permissions, roles []snowflake.ID) error {
-	if cfg.MusicOpen || perms.Has(discord.PermissionManageGuild) {
+	if cfg.MusicOpen || cfg.DJRole == 0 || perms.Has(discord.PermissionManageGuild) {
 		return nil
-	}
-	if cfg.DJRole == 0 {
-		return app.Errorf("Music is limited to DJs, but no DJ role is set up yet. Ask an admin to run `/config dj` (or `/config dj-mode mode:Everyone`).")
 	}
 	if slices.Contains(roles, cfg.DJRole) {
 		return nil
@@ -381,9 +377,24 @@ func (m *Module) showQueue(d discord.SlashCommandInteractionData, e *handler.Com
 	if p == nil {
 		return app.Errorf("Nothing is playing.")
 	}
-	s := p.Snapshot()
+	embed, buttons := queueMessage(p.Snapshot(), d.Int("page"))
+	return e.CreateMessage(discord.MessageCreate{Embeds: []discord.Embed{embed}, Components: buttons,
+		AllowedMentions: &discord.AllowedMentions{}, Flags: discord.MessageFlagEphemeral})
+}
+
+func (m *Module) queuePage(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
+	p := m.player(*e.GuildID())
+	if p == nil {
+		return app.Errorf("Nothing is playing.")
+	}
+	page, _ := strconv.Atoi(e.Vars["page"])
+	embed, buttons := queueMessage(p.Snapshot(), page)
+	return e.UpdateMessage(discord.MessageUpdate{Embeds: &[]discord.Embed{embed}, Components: &buttons})
+}
+
+func queueMessage(s Snapshot, page int) (discord.Embed, []discord.LayoutComponent) {
 	pages := max(1, (len(s.Queue)+queuePageSize-1)/queuePageSize)
-	page := min(max(d.Int("page"), 1), pages)
+	page = min(max(page, 1), pages)
 	var b strings.Builder
 	if s.Current != nil {
 		fmt.Fprintf(&b, "**Now playing:** %s `%s`\n\n", trackLink(s.Current), progress(s))
@@ -395,17 +406,13 @@ func (m *Module) showQueue(d discord.SlashCommandInteractionData, e *handler.Com
 	start := (page - 1) * queuePageSize
 	for i := start; i < min(start+queuePageSize, len(s.Queue)); i++ {
 		t := s.Queue[i]
-		fmt.Fprintf(&b, "`%d.` %s `%s` · %s\n", i+1, trackLink(t), formatClock(t.Duration), discord.UserMention(t.Requester))
+		fmt.Fprintf(&b, "`%d.` %s `%s` · %s\n", i+1, trackLink(t), formatLength(t), discord.UserMention(t.Requester))
 	}
-	return e.CreateMessage(discord.MessageCreate{
-		Embeds: []discord.Embed{{
-			Title: "Queue", Description: b.String(), Color: app.ColorInfo,
-			Footer: &discord.EmbedFooter{Text: fmt.Sprintf("Page %d/%d · %d tracks · %s · loop: %s · volume: %d%%",
-				page, pages, len(s.Queue), formatClock(total), s.Loop, s.Volume)},
-		}},
-		AllowedMentions: &discord.AllowedMentions{},
-		Flags:           discord.MessageFlagEphemeral,
-	})
+	return discord.Embed{
+		Title: "Queue", Description: b.String(), Color: app.ColorInfo,
+		Footer: &discord.EmbedFooter{Text: fmt.Sprintf("Page %d/%d · %d track%s · %s · loop: %s · volume: %d%%",
+			page, pages, len(s.Queue), app.Plural(len(s.Queue)), formatClock(total), s.Loop, s.Volume)},
+	}, app.Pager("/queue-page", page, pages)
 }
 
 func (m *Module) nowPlaying(_ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -419,7 +426,7 @@ func (m *Module) nowPlaying(_ discord.SlashCommandInteractionData, e *handler.Co
 	}
 	return e.CreateMessage(discord.MessageCreate{
 		Embeds:          []discord.Embed{nowPlayingEmbed(s)},
-		Components:      controls(),
+		Components:      controls(s),
 		AllowedMentions: &discord.AllowedMentions{},
 		Flags:           discord.MessageFlagEphemeral,
 	})
@@ -454,7 +461,8 @@ func (m *Module) button(_ discord.ButtonInteractionData, e *handler.ComponentEve
 		return e.DeferUpdateMessage()
 	}
 	// Also refresh the message the button was on (it may be a /nowplaying copy).
-	return e.UpdateMessage(discord.MessageUpdate{Embeds: &[]discord.Embed{nowPlayingEmbed(p.Snapshot())}})
+	s := p.Snapshot()
+	return e.UpdateMessage(discord.MessageUpdate{Embeds: &[]discord.Embed{nowPlayingEmbed(s)}, Components: app.Ptr(controls(s))})
 }
 
 // ---- formatting ----
@@ -474,6 +482,7 @@ func nowPlayingEmbed(s Snapshot) discord.Embed {
 	}
 	return discord.Embed{
 		Author:      &discord.EmbedAuthor{Name: status},
+		Thumbnail:   thumbnail(t),
 		Description: fmt.Sprintf("%s\n`%s`", trackLink(t), progress(s)),
 		Color:       app.ColorInfo,
 		Fields: []discord.EmbedField{
@@ -501,7 +510,7 @@ func progress(s Snapshot) string {
 		return "loading…"
 	}
 	if s.Current.Duration <= 0 {
-		return formatClock(s.Position) + " / live"
+		return formatClock(s.Position) + " / " + formatLength(s.Current)
 	}
 	const width = 16
 	filled := min(width, int(float64(width)*s.Position.Seconds()/s.Current.Duration.Seconds()))
@@ -509,20 +518,41 @@ func progress(s Snapshot) string {
 }
 
 func trackLink(t *Track) string {
-	title := strings.NewReplacer("[", "(", "]", ")").Replace(t.Title)
-	if len([]rune(title)) > 80 {
-		title = string([]rune(title)[:79]) + "…"
-	}
+	title := app.Truncate(strings.NewReplacer("[", "(", "]", ")").Replace(t.Title), 80)
 	if t.URL == "" {
 		return "**" + title + "**"
 	}
 	return fmt.Sprintf("[%s](<%s>)", title, t.URL)
 }
 
-func formatClock(d time.Duration) string {
-	if d <= 0 {
+// thumbnail is the video's picture, for YouTube tracks.
+func thumbnail(t *Track) *discord.EmbedResource {
+	u, err := url.Parse(t.URL)
+	if err != nil {
+		return nil
+	}
+	id := u.Query().Get("v")
+	if u.Hostname() == "youtu.be" {
+		id = strings.Trim(u.Path, "/")
+	}
+	if id == "" || Classify(t.URL).Source != SourceYouTube {
+		return nil
+	}
+	return &discord.EmbedResource{URL: "https://i.ytimg.com/vi/" + url.PathEscape(id) + "/mqdefault.jpg"}
+}
+
+// formatLength is how long a track is, as far as that's known.
+func formatLength(t *Track) string {
+	switch {
+	case t.Live:
+		return "live"
+	case t.Duration <= 0:
 		return "?:??"
 	}
+	return formatClock(t.Duration)
+}
+
+func formatClock(d time.Duration) string {
 	total := int(d.Round(time.Second).Seconds())
 	h, m, s := total/3600, total/60%60, total%60
 	if h > 0 {

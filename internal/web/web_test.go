@@ -13,7 +13,7 @@ import (
 
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/web/demo"
+	"github.com/Y4dd/jester/internal/web/demo"
 )
 
 const (

@@ -13,7 +13,7 @@ import (
 	"github.com/disgoorg/disgo/handler"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/jester/internal/app"
 )
 
 const playlistPageSize = 15
@@ -26,7 +26,7 @@ func (m *Module) playlistCommand() discord.SlashCommandCreate {
 	scopeOpt := discord.ApplicationCommandOptionString{Name: "scope", Description: "Personal (yours, any server) or for this server (DJs/admins edit)",
 		Choices: []discord.ApplicationCommandOptionChoiceString{{Name: "Personal", Value: ScopeUser}, {Name: "Server", Value: ScopeGuild}}}
 	return discord.SlashCommandCreate{
-		Name: "playlist", Description: "Saved music playlists", Contexts: app.GuildOnly,
+		Name: "playlist", Description: "Save songs in playlists, for yourself or the whole server", Contexts: app.GuildOnly,
 		Options: []discord.ApplicationCommandOption{
 			discord.ApplicationCommandOptionSubCommand{Name: "create", Description: "Create an empty playlist",
 				Options: []discord.ApplicationCommandOption{
@@ -80,6 +80,7 @@ func (m *Module) registerPlaylists(r handler.Router) {
 		}
 	})
 	r.ButtonComponent("/playlist-delete/{id}", m.plDeleteConfirm)
+	r.ButtonComponent("/playlist-page/{id}/{page}", m.plPage)
 	r.ButtonComponent("/music-like", m.like)
 }
 
@@ -169,7 +170,7 @@ func (m *Module) plList(_ discord.SlashCommandInteractionData, e *handler.Comman
 	}
 	var mine, server strings.Builder
 	for _, p := range list {
-		line := fmt.Sprintf("**%s** · %d track%s\n", p.Name, p.Tracks, plural(p.Tracks))
+		line := fmt.Sprintf("**%s** · %d track%s\n", p.Name, p.Tracks, app.Plural(p.Tracks))
 		if p.Scope == ScopeUser {
 			mine.WriteString(line)
 		} else {
@@ -183,10 +184,11 @@ func (m *Module) plList(_ discord.SlashCommandInteractionData, e *handler.Comman
 		return b.String()
 	}
 	return e.CreateMessage(discord.MessageCreate{
-		Embeds: []discord.Embed{{Title: "Playlists", Color: app.ColorInfo, Fields: []discord.EmbedField{
-			{Name: "👤 Yours", Value: or(&mine)},
-			{Name: "🏠 This server", Value: or(&server)},
-		}}},
+		// Two embeds rather than two fields: a field holds 1024 characters, about 15 long names.
+		Embeds: []discord.Embed{
+			{Title: "👤 Your playlists", Description: or(&mine), Color: app.ColorInfo},
+			{Title: "🏠 This server's playlists", Description: or(&server), Color: app.ColorInfo},
+		},
 		Flags: discord.MessageFlagEphemeral,
 	})
 }
@@ -196,12 +198,34 @@ func (m *Module) plShow(d discord.SlashCommandInteractionData, e *handler.Comman
 	if err != nil {
 		return err
 	}
-	tracks, err := m.playlists.Tracks(e.Ctx, p.ID)
+	embed, buttons, err := m.playlistMessage(e.Ctx, p, d.Int("page"))
 	if err != nil {
 		return err
 	}
+	return e.CreateMessage(discord.MessageCreate{Embeds: []discord.Embed{embed}, Components: buttons, Flags: discord.MessageFlagEphemeral})
+}
+
+func (m *Module) plPage(_ discord.ButtonInteractionData, e *handler.ComponentEvent) error {
+	id, _ := strconv.ParseInt(e.Vars["id"], 10, 64)
+	p, err := m.Playlist(e.Ctx, *e.GuildID(), e.Member(), id)
+	if err != nil {
+		return err
+	}
+	page, _ := strconv.Atoi(e.Vars["page"])
+	embed, buttons, err := m.playlistMessage(e.Ctx, p, page)
+	if err != nil {
+		return err
+	}
+	return e.UpdateMessage(discord.MessageUpdate{Embeds: &[]discord.Embed{embed}, Components: &buttons})
+}
+
+func (m *Module) playlistMessage(ctx context.Context, p *Playlist, page int) (discord.Embed, []discord.LayoutComponent, error) {
+	tracks, err := m.playlists.Tracks(ctx, p.ID)
+	if err != nil {
+		return discord.Embed{}, nil, err
+	}
 	pages := max(1, (len(tracks)+playlistPageSize-1)/playlistPageSize)
-	page := min(max(d.Int("page"), 1), pages)
+	page = min(max(page, 1), pages)
 	var b strings.Builder
 	var total time.Duration
 	for _, t := range tracks {
@@ -212,13 +236,11 @@ func (m *Module) plShow(d discord.SlashCommandInteractionData, e *handler.Comman
 	}
 	start := (page - 1) * playlistPageSize
 	for i := start; i < min(start+playlistPageSize, len(tracks)); i++ {
-		fmt.Fprintf(&b, "`%d.` %s `%s`\n", i+1, trackLink(&tracks[i]), formatClock(tracks[i].Duration))
+		fmt.Fprintf(&b, "`%d.` %s `%s`\n", i+1, trackLink(&tracks[i]), formatLength(&tracks[i]))
 	}
-	return e.CreateMessage(discord.MessageCreate{
-		Embeds: []discord.Embed{{Title: p.Label(), Description: b.String(), Color: app.ColorInfo,
-			Footer: &discord.EmbedFooter{Text: fmt.Sprintf("Page %d/%d · %d tracks · %s", page, pages, len(tracks), formatClock(total))}}},
-		Flags: discord.MessageFlagEphemeral,
-	})
+	return discord.Embed{Title: p.Label(), Description: b.String(), Color: app.ColorInfo,
+		Footer: &discord.EmbedFooter{Text: fmt.Sprintf("Page %d/%d · %d track%s · %s", page, pages, len(tracks), app.Plural(len(tracks)), formatClock(total))},
+	}, app.Pager(fmt.Sprintf("/playlist-page/%d", p.ID), page, pages), nil
 }
 
 func (m *Module) plPlay(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -332,7 +354,7 @@ func (m *Module) plSaveQueue(d discord.SlashCommandInteractionData, e *handler.C
 	if created {
 		verb = "Saved"
 	}
-	msg := fmt.Sprintf("%s **%d track%s** to **%s**.", verb, n, plural(n), p.Label())
+	msg := fmt.Sprintf("%s **%d track%s** to **%s**.", verb, n, app.Plural(n), p.Label())
 	if n < len(tracks) {
 		msg += fmt.Sprintf(" %d didn't fit (limit %d).", len(tracks)-n, maxPlaylistLen)
 	}
@@ -369,7 +391,7 @@ func (m *Module) plDelete(d discord.SlashCommandInteractionData, e *handler.Comm
 		return err
 	}
 	return e.CreateMessage(discord.MessageCreate{
-		Content: fmt.Sprintf("Delete **%s** and its %d track%s? This can't be undone.", p.Label(), p.Tracks, plural(p.Tracks)),
+		Content: fmt.Sprintf("Delete **%s** and its %d track%s? This can't be undone.", p.Label(), p.Tracks, app.Plural(p.Tracks)),
 		Components: []discord.LayoutComponent{discord.NewActionRow(
 			discord.NewDangerButton("Delete playlist", fmt.Sprintf("/playlist-delete/%d", p.ID)),
 		)},
@@ -437,15 +459,8 @@ func (m *Module) plAutocomplete(e *handler.AutocompleteEvent) error {
 		if query != "" && !strings.Contains(strings.ToLower(p.Name), query) {
 			continue
 		}
-		name := fmt.Sprintf("%s · %d track%s", p.Label(), p.Tracks, plural(p.Tracks))
+		name := fmt.Sprintf("%s · %d track%s", p.Label(), p.Tracks, app.Plural(p.Tracks))
 		choices = append(choices, discord.AutocompleteChoiceString{Name: name, Value: strconv.FormatInt(p.ID, 10)})
 	}
 	return e.AutocompleteResult(choices)
-}
-
-func plural(n int) string {
-	if n == 1 {
-		return ""
-	}
-	return "s"
 }

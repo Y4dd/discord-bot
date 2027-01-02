@@ -21,10 +21,11 @@ func LoadLocation(tz string) *time.Location {
 	return time.UTC
 }
 
-// ValidTimezone reports whether tz is a loadable IANA timezone name.
+// ValidTimezone reports whether tz is a loadable IANA timezone name. Go also accepts "Local", which
+// would mean wherever the bot happens to run.
 func ValidTimezone(tz string) bool {
 	_, err := time.LoadLocation(tz)
-	return tz != "" && err == nil
+	return tz != "" && !strings.EqualFold(tz, "local") && err == nil
 }
 
 // Timezones lists every canonical timezone, for pickers.
@@ -44,7 +45,7 @@ func TimezoneChoices(input string) []discord.AutocompleteChoice {
 			choices = append(choices, discord.AutocompleteChoiceString{Name: tz, Value: tz})
 		}
 	}
-	if query != "" && ValidTimezone(input) && !strings.EqualFold(input, "local") {
+	if query != "" && ValidTimezone(input) {
 		add(input)
 	}
 	for _, list := range [][]string{commonTimezones, allTimezones} {

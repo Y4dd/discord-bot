@@ -20,10 +20,10 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/modules/events"
-	"github.com/Y4dd/discord-bot/internal/modules/moderation"
-	"github.com/Y4dd/discord-bot/internal/modules/music"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/modules/events"
+	"github.com/Y4dd/jester/internal/modules/moderation"
+	"github.com/Y4dd/jester/internal/modules/music"
 )
 
 //go:embed static

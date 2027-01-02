@@ -8,7 +8,7 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/jester/internal/app"
 )
 
 // This file holds the operations shared by the slash commands and the web dashboard.

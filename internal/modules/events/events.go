@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,8 +19,8 @@ import (
 	"github.com/disgoorg/disgo/handler"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/scheduler"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/scheduler"
 )
 
 const (
@@ -27,7 +28,13 @@ const (
 	jobEnd    = "events.end"
 	jobRemind = "events.remind"
 
-	draftTTL = 15 * time.Minute
+	draftTTL    = 15 * time.Minute
+	maxDuration = 7 * 24 * time.Hour
+
+	// pingsPerMessage keeps reminders under Discord's limits of 2000 characters and 100 mentions.
+	pingsPerMessage = 50
+	// maxListed events fit in an embed even if all have the longest names and rules.
+	maxListed = 10
 )
 
 type Module struct {
@@ -64,7 +71,7 @@ func seriesOpt(desc string) discord.ApplicationCommandOption {
 func (m *Module) Commands() []discord.ApplicationCommandCreate {
 	return []discord.ApplicationCommandCreate{
 		discord.SlashCommandCreate{
-			Name: "event", Description: "Create and manage (recurring) events",
+			Name: "event", Description: "Plan one-off or repeating events with sign-ups and reminders",
 			Contexts: app.GuildOnly, DefaultMemberPermissions: app.Perms(discord.PermissionManageEvents),
 			Options: []discord.ApplicationCommandOption{
 				discord.ApplicationCommandOptionSubCommand{
@@ -154,7 +161,7 @@ func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.Comman
 		return app.Errorf("Pick a voice/stage `channel`, or give a `location` for an external event.")
 	}
 	if tz, ok := d.OptString("timezone"); ok {
-		if !app.ValidTimezone(tz) || strings.EqualFold(tz, "local") {
+		if !app.ValidTimezone(tz) {
 			return app.Errorf("Unknown timezone %q. Use an IANA name like `America/New_York`.", tz)
 		}
 		dr.tz = tz
@@ -194,7 +201,7 @@ func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.Comman
 	modal := discord.NewModalCreate("/event-create/"+nonce, "Create event").
 		AddLabel("Title", discord.NewShortTextInput("title").WithMaxLength(100).WithRequired(true)).
 		AddComponents(discord.NewLabel("Start (YYYY-MM-DD HH:MM, 24h)", discord.NewShortTextInput("start").WithPlaceholder(example).WithRequired(true)).
-			WithDescription(truncate("In "+dr.tz+" ("+dr.tzSource+")", 100))).
+			WithDescription(app.Truncate("In "+dr.tz+" ("+dr.tzSource+")", 100))).
 		AddLabel("Duration (e.g. 1h, 90m, 2h30m)", discord.NewShortTextInput("duration").WithValue("1h").WithRequired(true))
 	if dr.customRule == "" {
 		modal = modal.AddLabel("Repeat", repeatMenu())
@@ -243,7 +250,7 @@ func (m *Module) createSubmit(e *handler.ModalEvent) error {
 	if err != nil {
 		return app.Errorf("Invalid duration: %v", err)
 	}
-	if dur > 7*24*time.Hour {
+	if dur > maxDuration {
 		return app.Errorf("Events can last at most 7 days.")
 	}
 	rule := dr.customRule
@@ -434,28 +441,22 @@ func (m *Module) advance(ctx context.Context, s *Series, after time.Time) error 
 
 func (m *Module) runRemind(ctx context.Context, job scheduler.Job) error {
 	s, p, ok, err := m.loadForJob(ctx, job)
-	if !ok || err != nil || s.AnnounceChannel == 0 {
+	if !ok || err != nil || s.AnnounceChannel == 0 || time.Now().After(s.NextStart) { // too late to remind anyone
 		return err
-	}
-	var mentions []string
-	if s.PingRole != 0 {
-		mentions = append(mentions, discord.RoleMention(s.PingRole))
 	}
 	rsvps, err := m.store.RSVPs(ctx, s.ID, s.NextStart)
 	if err != nil {
 		return err
 	}
-	for _, uid := range rsvps["going"] {
-		mentions = append(mentions, discord.UserMention(uid))
-	}
-	content := fmt.Sprintf("⏰ **%s** starts %s! %s", s.Name, app.Timestamp(s.NextStart, "R"), eventURL(s))
-	if len(mentions) > 0 {
-		content += "\n" + strings.Join(mentions, " ")
-	}
-	allowed := &discord.AllowedMentions{Users: rsvps["going"]}
+	going := rsvps["going"]
+	first := going[:min(pingsPerMessage, len(going))]
+	content := fmt.Sprintf("⏰ **%s** starts %s! %s\n", s.Name, app.Timestamp(s.NextStart, "R"), eventURL(s))
+	allowed := &discord.AllowedMentions{Users: first}
 	if s.PingRole != 0 {
+		content += discord.RoleMention(s.PingRole) + " "
 		allowed.Roles = []snowflake.ID{s.PingRole}
 	}
+	content += pings(first)
 	_, err = m.app.Client.Rest.CreateMessage(s.AnnounceChannel, discord.MessageCreate{
 		Content:         content,
 		Embeds:          []discord.Embed{m.seriesEmbed(ctx, s)},
@@ -466,7 +467,26 @@ func (m *Module) runRemind(ctx context.Context, job scheduler.Job) error {
 		m.app.Logger.Warn("can't post event reminder", slog.Int64("series", s.ID), slog.Int("minutes", p.Minutes))
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	for more := range slices.Chunk(going[len(first):], pingsPerMessage) {
+		// Not returned: a retry would ping everyone in the first message again.
+		if _, err := m.app.Client.Rest.CreateMessage(s.AnnounceChannel, discord.MessageCreate{
+			Content: pings(more), AllowedMentions: &discord.AllowedMentions{Users: more},
+		}); err != nil {
+			m.app.Logger.Warn("event reminder pings", slog.Any("err", err), slog.Int64("series", s.ID))
+		}
+	}
+	return nil
+}
+
+func pings(ids []snowflake.ID) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = discord.UserMention(id)
+	}
+	return strings.Join(parts, " ")
 }
 
 // ---- list / info ----
@@ -480,7 +500,11 @@ func (m *Module) list(_ discord.SlashCommandInteractionData, e *handler.CommandE
 		return e.CreateMessage(app.Ephemeral("No upcoming events. Create one with `/event create`."))
 	}
 	var b strings.Builder
-	for _, s := range series {
+	for i, s := range series {
+		if i == maxListed {
+			fmt.Fprintf(&b, "…and %d more. See the server's Events list.", len(series)-i)
+			break
+		}
 		fmt.Fprintf(&b, "**%s** · `#%d`\n%s · %s · %s\n\n", s.Name, s.ID, app.Timestamp(s.NextStart, "F"),
 			app.Timestamp(s.NextStart, "R"), DescribeRecurrence(s.RRule))
 	}
@@ -631,6 +655,9 @@ func (m *Module) edit(d discord.SlashCommandInteractionData, e *handler.CommandE
 		if err != nil {
 			return app.Errorf("Invalid duration: %v", err)
 		}
+		if dur > maxDuration {
+			return app.Errorf("Events can last at most 7 days.")
+		}
 		s.Duration = dur
 		end := s.NextEnd()
 		update.ScheduledEndTime = &end
@@ -711,7 +738,7 @@ func (m *Module) autocompleteSeries(e *handler.AutocompleteEvent) error {
 			continue
 		}
 		name := fmt.Sprintf("#%d %s · %s", s.ID, s.Name, s.NextStart.In(s.Loc()).Format("Jan 2 15:04"))
-		choices = append(choices, discord.AutocompleteChoiceInt{Name: truncate(name, 100), Value: int(s.ID)})
+		choices = append(choices, discord.AutocompleteChoiceInt{Name: app.Truncate(name, 100), Value: int(s.ID)})
 		if len(choices) == 25 {
 			break
 		}
@@ -728,12 +755,4 @@ func maxTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
-}
-
-func truncate(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n-1]) + "…"
 }

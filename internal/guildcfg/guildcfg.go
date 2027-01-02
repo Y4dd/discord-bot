@@ -47,8 +47,9 @@ type Settings struct {
 	BirthdayRole      snowflake.ID `json:"birthday_role,omitempty"`
 
 	// Music
+	// DJRole limits music to that role and admins. Everyone can use music while it is unset.
 	DJRole snowflake.ID `json:"dj_role,omitempty"`
-	// MusicOpen lets everyone use music. By default (false) music needs the DJ role or Manage Server.
+	// MusicOpen lets everyone use music even though there is a DJ role (DJs still curate server playlists).
 	MusicOpen bool `json:"music_open,omitempty"`
 }
 
@@ -111,7 +112,7 @@ func (s *Store) Get(ctx context.Context, guildID snowflake.ID) (Settings, error)
 
 func (s *Store) load(ctx context.Context, guildID snowflake.ID) (Settings, error) {
 	if cfg, ok := s.cache[guildID]; ok {
-		return clone(cfg), nil
+		return cfg.Clone(), nil
 	}
 	var data string
 	err := s.db.QueryRowContext(ctx, `SELECT data FROM guild_settings WHERE guild_id = ?`, int64(guildID)).Scan(&data)
@@ -126,7 +127,7 @@ func (s *Store) load(ctx context.Context, guildID snowflake.ID) (Settings, error
 		}
 	}
 	s.cache[guildID] = cfg
-	return clone(cfg), nil
+	return cfg.Clone(), nil
 }
 
 // Update atomically applies fn to the guild's settings and persists the result.
@@ -147,12 +148,12 @@ func (s *Store) Update(ctx context.Context, guildID snowflake.ID, fn func(*Setti
 		 ON CONFLICT (guild_id) DO UPDATE SET data = excluded.data`, int64(guildID), string(data)); err != nil {
 		return cfg, err
 	}
-	s.cache[guildID] = clone(cfg)
+	s.cache[guildID] = cfg.Clone()
 	return cfg, nil
 }
 
-// clone deep-copies the reference-typed fields so callers can't mutate the cache.
-func clone(s Settings) Settings {
+// Clone deep-copies the reference-typed fields, so changing the copy leaves s alone.
+func (s Settings) Clone() Settings {
 	if s.AutoRoles != nil {
 		s.AutoRoles = append([]snowflake.ID(nil), s.AutoRoles...)
 	}

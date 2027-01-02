@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,9 +14,9 @@ import (
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/guildcfg"
-	"github.com/Y4dd/discord-bot/internal/scheduler"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/guildcfg"
+	"github.com/Y4dd/jester/internal/scheduler"
 )
 
 const (
@@ -35,7 +36,7 @@ func (m *Module) Name() string { return "birthdays" }
 func (m *Module) Commands() []discord.ApplicationCommandCreate {
 	return []discord.ApplicationCommandCreate{
 		discord.SlashCommandCreate{
-			Name: "birthday", Description: "Birthday announcements", Contexts: app.GuildOnly,
+			Name: "birthday", Description: "Save your birthday and see whose is next", Contexts: app.GuildOnly,
 			Options: []discord.ApplicationCommandOption{
 				discord.ApplicationCommandOptionSubCommand{Name: "set", Description: "Set your birthday",
 					Options: []discord.ApplicationCommandOption{
@@ -147,11 +148,7 @@ func (m *Module) upcoming(_ discord.SlashCommandInteractionData, e *handler.Comm
 	if len(list) == 0 {
 		return e.CreateMessage(app.Ephemeral("No birthdays saved yet. Add yours with `/birthday set`."))
 	}
-	for i := 1; i < len(list); i++ { // small n: insertion sort by next date
-		for j := i; j > 0 && list[j].next.Before(list[j-1].next); j-- {
-			list[j], list[j-1] = list[j-1], list[j]
-		}
-	}
+	slices.SortFunc(list, func(a, b bd) int { return a.next.Compare(b.next) })
 	var b strings.Builder
 	for i, x := range list {
 		if i == 15 {
@@ -247,18 +244,31 @@ func (m *Module) announce(ctx context.Context, guildID snowflake.ID, cfg guildcf
 	if err != nil {
 		return err
 	}
-	var present []snowflake.ID
+	var born []snowflake.ID
 	for rows.Next() {
 		var u int64
 		if err := rows.Scan(&u); err != nil {
 			rows.Close()
 			return err
 		}
-		if _, ok := m.app.Client.Caches.Member(guildID, snowflake.ID(u)); ok {
-			present = append(present, snowflake.ID(u))
-		}
+		born = append(born, snowflake.ID(u))
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// Skip people who left. In larger servers the cache only holds members the bot has seen, so ask Discord.
+	var present []snowflake.ID
+	for _, u := range born {
+		if _, ok := m.app.Client.Caches.Member(guildID, u); !ok {
+			if _, err := m.app.Client.Rest.GetMember(guildID, u, rest.WithCtx(ctx)); app.IsNotFound(err) {
+				continue
+			} else if err != nil {
+				return err
+			}
+		}
+		present = append(present, u)
+	}
 	if len(present) == 0 {
 		return nil
 	}

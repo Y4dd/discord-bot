@@ -13,7 +13,7 @@ import (
 	"github.com/disgoorg/disgo/voice"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/jester/internal/app"
 )
 
 type LoopMode int
@@ -123,26 +123,38 @@ func (p *Player) onStreamEnd(s *audioStream) {
 	p.stream = nil
 	prev := p.current
 	p.mu.Unlock()
+	outcome := finished
 	if s.err != nil && prev != nil {
+		outcome = failed
 		p.m.app.Logger.Warn("stream ended with error", slog.Any("err", s.err), slog.String("track", prev.Title))
 		p.say("⚠️ Playback of **%s** failed: %v", prev.Title, s.err)
 	}
-	go p.advance(prev, s.err != nil)
+	go p.advance(prev, outcome)
 }
 
-// advance picks the next track according to the loop mode and starts it.
-func (p *Player) advance(prev *Track, skipped bool) {
+// outcome is why a track stopped playing.
+type outcome int
+
+const (
+	finished outcome = iota
+	skipped
+	failed
+)
+
+// advance picks the track after prev according to the loop mode and starts it.
+func (p *Player) advance(prev *Track, why outcome) {
 	p.mu.Lock()
-	if p.destroyed {
+	// Something else may have moved on from prev already (two quick skips, or a skip as the track ends).
+	if p.destroyed || p.current != prev {
 		p.mu.Unlock()
 		return
 	}
 	var next *Track
 	switch {
-	case p.loop == LoopTrack && prev != nil && !skipped:
+	case p.loop == LoopTrack && prev != nil && why == finished:
 		next = prev
 	default:
-		if p.loop == LoopQueue && prev != nil {
+		if p.loop == LoopQueue && prev != nil && why != failed { // a broken track would fail forever
 			p.queue = append(p.queue, prev)
 		}
 		if len(p.queue) > 0 {
@@ -151,6 +163,9 @@ func (p *Player) advance(prev *Track, skipped bool) {
 	}
 	p.current = next
 	p.paused = false
+	if next == nil {
+		p.loading = false // a skip may have discarded a track that was still starting
+	}
 	p.mu.Unlock()
 
 	if next == nil {
@@ -164,6 +179,10 @@ func (p *Player) advance(prev *Track, skipped bool) {
 // play starts streaming t from position seek, replacing whatever is playing.
 func (p *Player) play(t *Track, seek time.Duration) {
 	p.mu.Lock()
+	if p.destroyed || p.current != t { // a seek or volume change that lost to a skip
+		p.mu.Unlock()
+		return
+	}
 	p.gen++
 	gen := p.gen
 	old := p.stream
@@ -180,12 +199,14 @@ func (p *Player) play(t *Track, seek time.Duration) {
 	s, err := p.m.openStream(p.ctx, t.Playable, seek, volume)
 	if err != nil {
 		p.mu.Lock()
-		p.loading = false
 		stale := gen != p.gen || p.destroyed
+		if !stale {
+			p.loading = false
+		}
 		p.mu.Unlock()
 		if !stale {
 			p.say("⚠️ Couldn't play **%s**: %v. Skipping.", t.Title, err)
-			go p.advance(t, true)
+			go p.advance(t, failed)
 		}
 		return
 	}
@@ -225,7 +246,7 @@ func (p *Player) Enqueue(tracks []*Track, playNext bool) (int, error) {
 	idle := p.current == nil && !p.loading
 	p.mu.Unlock()
 	if idle {
-		go p.advance(nil, false)
+		go p.advance(nil, finished)
 		return 0, nil
 	}
 	return pos, nil
@@ -241,7 +262,7 @@ func (p *Player) Skip() *Track {
 	if old != nil {
 		old.Close()
 	}
-	go p.advance(prev, true)
+	go p.advance(prev, skipped)
 	return prev
 }
 
@@ -262,6 +283,9 @@ func (p *Player) Seek(pos time.Duration) error {
 	if t == nil {
 		return app.Errorf("Nothing is playing.")
 	}
+	if t.Live {
+		return app.Errorf("You can't seek in a live stream.")
+	}
 	if t.Duration > 0 && pos >= t.Duration {
 		return app.Errorf("That's past the end of the track (%s).", formatClock(t.Duration))
 	}
@@ -276,6 +300,9 @@ func (p *Player) SetVolume(v int) {
 	pos := p.positionLocked()
 	p.mu.Unlock()
 	if t != nil {
+		if t.Live {
+			pos = 0 // seeking means discarding audio up to pos, which would take that long again
+		}
 		// Volume is applied by ffmpeg, so restart the stream at the current position.
 		go p.play(t, pos)
 	}
@@ -336,8 +363,9 @@ func (p *Player) refreshNowPlaying() {
 	if id == 0 {
 		return
 	}
+	s := p.Snapshot()
 	_, _ = p.m.app.Client.Rest.UpdateMessage(ch, id, discord.MessageUpdate{
-		Embeds: &[]discord.Embed{nowPlayingEmbed(p.Snapshot())},
+		Embeds: &[]discord.Embed{nowPlayingEmbed(s)}, Components: app.Ptr(controls(s)),
 	})
 }
 
@@ -350,6 +378,9 @@ func (p *Player) positionLocked() time.Duration {
 func (p *Player) startIdleTimer() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.destroyed {
+		return
+	}
 	p.stopTimer(&p.idleTimer)
 	p.idleTimer = time.AfterFunc(idleTimeout, func() {
 		p.mu.Lock()
@@ -366,6 +397,9 @@ func (p *Player) startIdleTimer() {
 func (p *Player) SetAlone(alone bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.destroyed { // its timer would end the server's next session
+		return
+	}
 	if !alone {
 		p.stopTimer(&p.aloneTimer)
 		return
@@ -432,9 +466,10 @@ func (p *Player) postNowPlaying(t *Track) {
 	if ch == 0 {
 		return
 	}
+	s := p.Snapshot()
 	msg, err := p.m.app.Client.Rest.CreateMessage(ch, discord.MessageCreate{
-		Embeds:          []discord.Embed{nowPlayingEmbed(p.Snapshot())},
-		Components:      controls(),
+		Embeds:          []discord.Embed{nowPlayingEmbed(s)},
+		Components:      controls(s),
 		AllowedMentions: &discord.AllowedMentions{},
 	})
 	if err != nil {
@@ -455,10 +490,14 @@ func (p *Player) clearNowPlaying() {
 	}
 }
 
-func controls() []discord.LayoutComponent {
+func controls(s Snapshot) []discord.LayoutComponent {
+	pause := "⏸ Pause"
+	if s.Paused {
+		pause = "▶️ Resume"
+	}
 	return []discord.LayoutComponent{
 		discord.NewActionRow(
-			discord.NewSecondaryButton("⏯ Pause/Resume", "/music/pause"),
+			discord.NewSecondaryButton(pause, "/music/pause"),
 			discord.NewPrimaryButton("⏭ Skip", "/music/skip"),
 			discord.NewSecondaryButton("🔁 Loop", "/music/loop"),
 			discord.NewSecondaryButton("🔀 Shuffle", "/music/shuffle"),

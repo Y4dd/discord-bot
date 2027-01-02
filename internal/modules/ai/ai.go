@@ -21,7 +21,7 @@ import (
 	"github.com/disgoorg/disgo/handler"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/jester/internal/app"
 )
 
 const (
@@ -74,6 +74,9 @@ func New(a *app.App) *Module {
 func (m *Module) Name() string { return "ai" }
 
 func (m *Module) Commands() []discord.ApplicationCommandCreate {
+	if m.app.Config.OllamaSocket == "" {
+		return nil
+	}
 	return []discord.ApplicationCommandCreate{
 		discord.SlashCommandCreate{
 			Name: "ask", Description: "Ask the AI a question (only you see the answer)", Contexts: app.GuildOnly,

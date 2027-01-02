@@ -14,10 +14,18 @@ import (
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/jester/internal/app"
 )
 
 const maxOptions = 25 // 5 rows × 5 buttons, or one select menu
+
+// staffPerms mark roles that must not be self-assignable.
+const staffPerms = discord.PermissionAdministrator | discord.PermissionManageGuild | discord.PermissionManageRoles |
+	discord.PermissionManageChannels | discord.PermissionManageMessages | discord.PermissionManageThreads |
+	discord.PermissionManageWebhooks | discord.PermissionManageNicknames | discord.PermissionManageEvents |
+	discord.PermissionKickMembers | discord.PermissionBanMembers | discord.PermissionModerateMembers |
+	discord.PermissionMuteMembers | discord.PermissionDeafenMembers | discord.PermissionMoveMembers |
+	discord.PermissionMentionEveryone | discord.PermissionViewAuditLog
 
 type Module struct{ app *app.App }
 
@@ -47,7 +55,7 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 	panelOpt := discord.ApplicationCommandOptionInt{Name: "panel", Description: "Role panel", Required: true, Autocomplete: true}
 	return []discord.ApplicationCommandCreate{
 		discord.SlashCommandCreate{
-			Name: "rolepanel", Description: "Self-assignable role panels",
+			Name: "rolepanel", Description: "Panels where members pick their own roles",
 			Contexts: app.GuildOnly, DefaultMemberPermissions: app.Perms(discord.PermissionManageRoles),
 			Options: []discord.ApplicationCommandOption{
 				discord.ApplicationCommandOptionSubCommand{
@@ -221,14 +229,14 @@ func (m *Module) add(d discord.SlashCommandInteractionData, e *handler.CommandEv
 		return err
 	}
 	role := d.Role("role")
-	if err := app.CheckAssignable(e.Client(), *e.GuildID(), role.ID); err != nil {
+	if err := app.CheckGrantable(e.Client(), *e.GuildID(), e.Member().Member, role.ID); err != nil {
 		return err
 	}
-	if role.Permissions.Has(discord.PermissionAdministrator) || role.Permissions.Has(discord.PermissionManageGuild) ||
-		role.Permissions.Has(discord.PermissionBanMembers) || role.Permissions.Has(discord.PermissionManageRoles) {
+	if role.Permissions&staffPerms != 0 {
 		return app.Errorf("For safety, roles with moderation or admin permissions can't be self-assignable.")
 	}
-	if len(p.Options) >= maxOptions {
+	i := slices.IndexFunc(p.Options, func(o option) bool { return o.RoleID == role.ID })
+	if i < 0 && len(p.Options) >= maxOptions {
 		return app.Errorf("A panel can hold at most %d roles.", maxOptions)
 	}
 	label := strings.TrimSpace(d.String("label"))
@@ -241,16 +249,21 @@ func (m *Module) add(d discord.SlashCommandInteractionData, e *handler.CommandEv
 			return app.Errorf("That doesn't look like a single emoji.")
 		}
 	}
-	if _, err := m.app.DB.ExecContext(e.Ctx,
-		`INSERT INTO role_panel_options (panel_id, role_id, label, emoji, position) VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT (panel_id, role_id) DO UPDATE SET label = excluded.label, emoji = excluded.emoji`,
-		p.ID, int64(role.ID), label, emoji, len(p.Options)); err != nil {
-		return err
+	if i < 0 {
+		p.Options = append(p.Options, option{RoleID: role.ID})
+		i = len(p.Options) - 1
 	}
-	if p, err = m.load(e.Ctx, *e.GuildID(), p.ID); err != nil {
-		return err
-	}
+	p.Options[i].Label, p.Options[i].Emoji = label, emoji
+	// Update the message before saving: if Discord refuses it (say, an emoji the bot can't use), a saved
+	// option would make every later change to this panel fail too.
 	if err := m.refresh(p); err != nil {
+		return err
+	}
+	if _, err := m.app.DB.ExecContext(e.Ctx,
+		`INSERT INTO role_panel_options (panel_id, role_id, label, emoji, position)
+		 VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(position), -1) + 1 FROM role_panel_options WHERE panel_id = ?1))
+		 ON CONFLICT (panel_id, role_id) DO UPDATE SET label = excluded.label, emoji = excluded.emoji`,
+		p.ID, int64(role.ID), label, emoji); err != nil {
 		return err
 	}
 	return e.CreateMessage(app.Success("Added %s to panel #%d.", role.Mention(), p.ID))

@@ -11,8 +11,8 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/guildcfg"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/guildcfg"
 )
 
 type channelJSON struct {
@@ -24,7 +24,7 @@ type roleJSON struct {
 	ID         snowflake.ID `json:"id"`
 	Name       string       `json:"name"`
 	Color      int          `json:"color"`
-	Assignable bool         `json:"assignable"` // the bot can give it to members
+	Assignable bool         `json:"assignable"` // the signed-in member may have the bot give it out
 }
 
 func (s *Server) getSettings(r *request) (any, error) {
@@ -54,7 +54,7 @@ func (s *Server) getSettings(r *request) (any, error) {
 	slices.SortFunc(roles, func(a, b discord.Role) int { return b.Position - a.Position })
 	outRoles := make([]roleJSON, len(roles))
 	for i, role := range roles {
-		outRoles[i] = roleJSON{role.ID, role.Name, role.Color, app.CheckAssignable(s.app.Client, r.guildID, role.ID) == nil}
+		outRoles[i] = roleJSON{role.ID, role.Name, role.Color, app.CheckGrantable(s.app.Client, r.guildID, r.member.Member, role.ID) == nil}
 	}
 	return map[string]any{
 		"settings": cfg, "channels": outChannels, "roles": outRoles, "timezones": app.Timezones(),
@@ -80,7 +80,7 @@ func (s *Server) updateSettings(r *request) (any, error) {
 		// Update always persists, so only hand it the new settings if they are valid.
 		next, err := applyPatch(*cur, patch)
 		if err == nil {
-			err = s.validateSettings(r.guildID, *cur, next)
+			err = s.validateSettings(r.guildID, r.member.Member, *cur, next)
 		}
 		if invalid = err; err == nil {
 			*cur = next
@@ -121,8 +121,8 @@ func applyPatch(cur guildcfg.Settings, patch map[string]json.RawMessage) (guildc
 
 // validateSettings applies the limits /config enforces. Channels and roles are only checked when they
 // change, so one that was deleted meanwhile doesn't block saving everything else.
-func (s *Server) validateSettings(guildID snowflake.ID, old, cfg guildcfg.Settings) error {
-	if cfg.Timezone != "" && (!app.ValidTimezone(cfg.Timezone) || strings.EqualFold(cfg.Timezone, "local")) {
+func (s *Server) validateSettings(guildID snowflake.ID, member discord.Member, old, cfg guildcfg.Settings) error {
+	if cfg.Timezone != "" && !app.ValidTimezone(cfg.Timezone) {
 		return app.Errorf("Unknown timezone %q.", cfg.Timezone)
 	}
 	if len([]rune(cfg.WelcomeMessage)) > 1500 || len([]rune(cfg.GoodbyeMessage)) > 1500 {
@@ -155,6 +155,9 @@ func (s *Server) validateSettings(guildID snowflake.ID, old, cfg guildcfg.Settin
 		}
 		if ch, ok := s.app.Client.Caches.Channel(c[1]); !ok || ch.GuildID() != guildID || !isTextChannel(ch) {
 			return app.Errorf("Pick a text channel from this server.")
+		}
+		if err := app.CheckPostable(s.app.Client, guildID, c[1]); err != nil {
+			return err
 		}
 	}
 
@@ -191,7 +194,7 @@ func (s *Server) validateSettings(guildID snowflake.ID, old, cfg guildcfg.Settin
 		}
 	}
 	for _, id := range given {
-		if err := app.CheckAssignable(s.app.Client, guildID, id); err != nil {
+		if err := app.CheckGrantable(s.app.Client, guildID, member, id); err != nil {
 			return err
 		}
 	}

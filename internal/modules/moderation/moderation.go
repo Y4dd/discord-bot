@@ -14,8 +14,8 @@ import (
 	"github.com/disgoorg/omit"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/scheduler"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/scheduler"
 )
 
 const (
@@ -52,15 +52,20 @@ func cmd(name, desc string, perm discord.Permissions, opts ...discord.Applicatio
 	}
 }
 
+func sub(name, desc string, opts ...discord.ApplicationCommandOption) discord.ApplicationCommandOption {
+	return discord.ApplicationCommandOptionSubCommand{Name: name, Description: desc, Options: opts}
+}
+
 func (m *Module) Commands() []discord.ApplicationCommandCreate {
 	caseOpt := discord.ApplicationCommandOptionInt{Name: "case", Description: "Case number", Required: true, MinValue: app.Ptr(1)}
 	return []discord.ApplicationCommandCreate{
 		cmd("warn", "Warn a member", discord.PermissionModerateMembers, userOpt("Member to warn"), reasonOpt(true)),
-		cmd("warnings", "List a member's moderation history", discord.PermissionModerateMembers, userOpt("Member")),
-		cmd("unwarn", "Revoke a warning", discord.PermissionModerateMembers, caseOpt),
-		cmd("clearwarnings", "Revoke all of a member's active warnings", discord.PermissionModerateMembers, userOpt("Member")),
-		cmd("case", "Show a moderation case", discord.PermissionModerateMembers, caseOpt),
-		cmd("reason", "Change the reason of a case", discord.PermissionModerateMembers, caseOpt, reasonOpt(true)),
+		cmd("case", "Look up and change warnings and other moderation cases", discord.PermissionModerateMembers,
+			sub("history", "List a member's moderation history", userOpt("Member")),
+			sub("show", "Show a case", caseOpt),
+			sub("reason", "Change the reason of a case", caseOpt, reasonOpt(true)),
+			sub("revoke", "Revoke a warning", caseOpt),
+			sub("clear", "Revoke all of a member's active warnings", userOpt("Member"))),
 		cmd("kick", "Kick a member", discord.PermissionKickMembers, userOpt("Member to kick"), reasonOpt(false)),
 		cmd("ban", "Ban a user, optionally temporarily", discord.PermissionBanMembers,
 			userOpt("User to ban"), reasonOpt(false),
@@ -88,11 +93,13 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 
 func (m *Module) Register(r handler.Router) {
 	r.SlashCommand("/warn", m.warn)
-	r.SlashCommand("/warnings", m.warnings)
-	r.SlashCommand("/unwarn", m.unwarn)
-	r.SlashCommand("/clearwarnings", m.clearWarnings)
-	r.SlashCommand("/case", m.showCase)
-	r.SlashCommand("/reason", m.setReason)
+	r.Route("/case", func(r handler.Router) {
+		r.SlashCommand("/history", m.history)
+		r.SlashCommand("/show", m.showCase)
+		r.SlashCommand("/reason", m.setReason)
+		r.SlashCommand("/revoke", m.unwarn)
+		r.SlashCommand("/clear", m.clearWarnings)
+	})
 	r.SlashCommand("/kick", m.kick)
 	r.SlashCommand("/ban", m.ban)
 	r.SlashCommand("/unban", m.unban)
@@ -225,7 +232,7 @@ func (m *Module) warn(d discord.SlashCommandInteractionData, e *handler.CommandE
 	if err != nil {
 		return err
 	}
-	summary := fmt.Sprintf("⚠️ Warned %s (%d active warning%s).", target.User.Mention(), count, plural(count))
+	summary := fmt.Sprintf("⚠️ Warned %s (%d active warning%s).", target.User.Mention(), count, app.Plural(count))
 	if extra := m.escalate(e.Ctx, guildID, target.Member, count); extra != "" {
 		summary += "\n" + extra
 	}
@@ -243,8 +250,10 @@ func (m *Module) escalate(ctx context.Context, guildID snowflake.ID, target disc
 	switch {
 	case cfg.WarnBanAt > 0 && warnings >= cfg.WarnBanAt:
 		if err := m.app.Client.Rest.AddBan(guildID, target.User.ID, 0, rest.WithReason(autoReason)); err != nil {
-			return "Escalation ban failed: " + err.Error()
+			return "Escalation ban failed: " + app.Explain(err).Message
 		}
+		// This ban is permanent: an older temporary ban must not end it.
+		_, _ = m.app.Scheduler.CancelKey(ctx, unbanKey(guildID, target.User.ID))
 		_ = m.record(ctx, &Case{GuildID: guildID, Action: ActionBan, TargetID: target.User.ID, ModeratorID: selfID, Reason: autoReason})
 		return "🔨 Escalated: banned."
 	case cfg.WarnTimeoutAt > 0 && warnings >= cfg.WarnTimeoutAt:
@@ -252,7 +261,7 @@ func (m *Module) escalate(ctx context.Context, guildID snowflake.ID, target disc
 		until := time.Now().Add(d)
 		if _, err := m.app.Client.Rest.UpdateMember(guildID, target.User.ID,
 			discord.MemberUpdate{CommunicationDisabledUntil: omit.New(&until)}, rest.WithReason(autoReason)); err != nil {
-			return "Escalation timeout failed: " + err.Error()
+			return "Escalation timeout failed: " + app.Explain(err).Message
 		}
 		_ = m.record(ctx, &Case{GuildID: guildID, Action: ActionTimeout, TargetID: target.User.ID, ModeratorID: selfID, Reason: autoReason, Duration: d})
 		return fmt.Sprintf("🔇 Escalated: timed out for %s.", app.FormatDuration(d))
@@ -260,7 +269,7 @@ func (m *Module) escalate(ctx context.Context, guildID snowflake.ID, target disc
 	return ""
 }
 
-func (m *Module) warnings(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+func (m *Module) history(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	user := d.User("user")
 	cases, err := m.cases.ForTarget(e.Ctx, *e.GuildID(), user.ID, warningsToShow)
 	if err != nil {
@@ -276,14 +285,14 @@ func (m *Module) warnings(d discord.SlashCommandInteractionData, e *handler.Comm
 		if c.Action == ActionWarn && !c.Active {
 			mark = " ~~revoked~~"
 		}
-		fmt.Fprintf(&b, "**#%d** `%s`%s · %s · %s\n", c.CaseNo, c.Action, mark, app.Timestamp(c.CreatedAt, "R"), truncate(c.Reason, 80))
+		fmt.Fprintf(&b, "**#%d** `%s`%s · %s · %s\n", c.CaseNo, c.Action, mark, app.Timestamp(c.CreatedAt, "R"), app.Truncate(c.Reason, 80))
 	}
 	return e.CreateMessage(discord.MessageCreate{
 		Embeds: []discord.Embed{{
 			Title:       "History for " + user.EffectiveName(),
 			Description: b.String(),
 			Color:       app.ColorInfo,
-			Footer:      &discord.EmbedFooter{Text: fmt.Sprintf("%d active warning%s · showing latest %d", active, plural(active), len(cases))},
+			Footer:      &discord.EmbedFooter{Text: fmt.Sprintf("%d active warning%s · showing latest %d", active, app.Plural(active), len(cases))},
 		}},
 		Flags: discord.MessageFlagEphemeral,
 	})
@@ -303,7 +312,7 @@ func (m *Module) clearWarnings(d discord.SlashCommandInteractionData, e *handler
 	if err != nil {
 		return err
 	}
-	return e.CreateMessage(app.Success("Revoked %d warning%s for %s.", n, plural(int(n)), user.Mention()))
+	return e.CreateMessage(app.Success("Revoked %d warning%s for %s.", n, app.Plural(int(n)), user.Mention()))
 }
 
 func (m *Module) showCase(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -526,7 +535,7 @@ func (m *Module) purge(d discord.SlashCommandInteractionData, e *handler.Command
 	if err != nil {
 		return fmt.Errorf("delete messages: %w", err)
 	}
-	summary := fmt.Sprintf("🧹 Deleted %d message%s.", len(ids), plural(len(ids)))
+	summary := fmt.Sprintf("🧹 Deleted %d message%s.", len(ids), app.Plural(len(ids)))
 	if skippedOld > 0 {
 		summary += fmt.Sprintf(" Skipped %d older than 14 days.", skippedOld)
 	}
@@ -599,24 +608,9 @@ func (m *Module) lock(locked bool) handler.SlashCommandHandler {
 
 var isNotFound = app.IsNotFound
 
-func plural(n int) string {
-	if n == 1 {
-		return ""
-	}
-	return "s"
-}
-
 func capitalize(s string) string {
 	if s == "" {
 		return s
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
-}
-
-func truncate(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n-1]) + "…"
 }

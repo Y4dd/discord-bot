@@ -6,7 +6,7 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/guildcfg"
+	"github.com/Y4dd/jester/internal/guildcfg"
 )
 
 func TestMusicAccess(t *testing.T) {
@@ -20,7 +20,7 @@ func TestMusicAccess(t *testing.T) {
 		roles []snowflake.ID
 		ok    bool
 	}{
-		{"default: no DJ role set, regular member is blocked", guildcfg.Settings{}, member, nil, false},
+		{"default: no DJ role set, everyone can use music", guildcfg.Settings{}, member, nil, true},
 		{"default: admin always allowed", guildcfg.Settings{}, admin, nil, true},
 		{"DJ role set, member without it", guildcfg.Settings{DJRole: dj}, member, []snowflake.ID{7}, false},
 		{"DJ role set, member with it", guildcfg.Settings{DJRole: dj}, member, []snowflake.ID{7, dj}, true},

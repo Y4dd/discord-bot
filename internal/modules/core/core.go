@@ -1,4 +1,4 @@
-// Package core provides /ping and the /config command for per-guild settings.
+// Package core provides /help, /setup, /timezone and the /config command for per-guild settings.
 package core
 
 import (
@@ -6,17 +6,23 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/handler"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
-	"github.com/Y4dd/discord-bot/internal/guildcfg"
+	"github.com/Y4dd/jester/internal/app"
+	"github.com/Y4dd/jester/internal/guildcfg"
 )
 
-type Module struct{ app *app.App }
+type Module struct {
+	app     *app.App
+	setupMu sync.Mutex // one recommended setup at a time, so a double click can't create channels twice
+	// Modules are the features /help lists. Set by modules.All.
+	Modules []app.Module
+}
 
 func New(a *app.App) *Module { return &Module{app: a} }
 
@@ -30,7 +36,11 @@ func channelOpt(name, desc string, required bool) discord.ApplicationCommandOpti
 
 func (m *Module) Commands() []discord.ApplicationCommandCreate {
 	return []discord.ApplicationCommandCreate{
-		discord.SlashCommandCreate{Name: "ping", Description: "Check the bot's latency"},
+		discord.SlashCommandCreate{Name: "help", Description: "What I can do and the commands you can use", Contexts: app.GuildOnly},
+		discord.SlashCommandCreate{
+			Name: "setup", Description: "Set up this server with recommended settings in one click",
+			Contexts: app.GuildOnly, DefaultMemberPermissions: app.Perms(discord.PermissionManageGuild),
+		},
 		discord.SlashCommandCreate{
 			Name: "timezone", Description: "Your personal timezone, used when you type dates (events, reminders)",
 			Contexts: app.GuildOnly,
@@ -44,7 +54,7 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 		},
 		discord.SlashCommandCreate{
 			Name:                     "config",
-			Description:              "Configure the bot for this server",
+			Description:              "Change one setting at a time (start with /setup)",
 			Contexts:                 app.GuildOnly,
 			DefaultMemberPermissions: app.Perms(discord.PermissionManageGuild),
 			Options: []discord.ApplicationCommandOption{
@@ -56,7 +66,7 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 				},
 				discord.ApplicationCommandOptionSubCommand{
 					Name: "modlog", Description: "Set the moderation log channel",
-					Options: []discord.ApplicationCommandOption{channelOpt("channel", "Channel for mod logs (omit to disable)", false)},
+					Options: []discord.ApplicationCommandOption{channelOpt("channel", "Channel for mod logs (leave out to turn off)", false)},
 				},
 				discord.ApplicationCommandOptionSubCommand{
 					Name: "warn-escalation", Description: "Automatic punishment after N active warnings (0 disables)",
@@ -67,11 +77,11 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 					},
 				},
 				discord.ApplicationCommandOptionSubCommand{
-					Name: "welcome", Description: "Welcome messages. Placeholders: {user} {username} {server} {count}",
+					Name: "welcome", Description: "Welcome and goodbye messages (no options: turn off)",
 					Options: []discord.ApplicationCommandOption{
-						channelOpt("channel", "Channel for welcome/goodbye messages (omit to disable)", false),
-						discord.ApplicationCommandOptionString{Name: "message", Description: "Welcome message template", MaxLength: app.Ptr(1500)},
-						discord.ApplicationCommandOptionString{Name: "goodbye", Description: "Goodbye message template", MaxLength: app.Ptr(1500)},
+						channelOpt("channel", "Channel for welcome and goodbye messages", false),
+						discord.ApplicationCommandOptionString{Name: "message", Description: "Can use {user} {username} {server} {count}", MaxLength: app.Ptr(1500)},
+						discord.ApplicationCommandOptionString{Name: "goodbye", Description: "Can use {username} {server} {count}", MaxLength: app.Ptr(1500)},
 					},
 				},
 				discord.ApplicationCommandOptionSubCommand{
@@ -80,56 +90,47 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 				},
 				discord.ApplicationCommandOptionSubCommand{
 					Name: "verify", Description: "Role granted by the verification button",
-					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionRole{Name: "role", Description: "Verified role (omit to disable)"}},
+					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionRole{Name: "role", Description: "Verified role (leave out to turn off)"}},
 				},
 				discord.ApplicationCommandOptionSubCommand{
-					Name: "starboard", Description: "Configure the starboard",
+					Name: "starboard", Description: "Repost popular messages to a channel (no options: turn off)",
 					Options: []discord.ApplicationCommandOption{
-						channelOpt("channel", "Starboard channel (omit to disable)", false),
+						channelOpt("channel", "Starboard channel", false),
 						discord.ApplicationCommandOptionString{Name: "emoji", Description: "Reaction emoji (default ⭐)"},
 						discord.ApplicationCommandOptionInt{Name: "threshold", Description: "Reactions needed (default 3)", MinValue: app.Ptr(1), MaxValue: app.Ptr(100)},
 					},
 				},
 				discord.ApplicationCommandOptionSubCommand{
-					Name: "leveling", Description: "Configure XP and levels",
+					Name: "leveling", Description: "Turn XP and levels on or off",
 					Options: []discord.ApplicationCommandOption{
 						discord.ApplicationCommandOptionBool{Name: "enabled", Description: "Enable leveling", Required: true},
-						channelOpt("channel", "Channel for level-up messages (default: where they leveled up)", false),
+						channelOpt("channel", "Channel for level-up messages (at first: where they leveled up)", false),
 					},
 				},
 				discord.ApplicationCommandOptionSubCommand{
-					Name: "level-reward", Description: "Grant a role at a level (omit role to remove)",
+					Name: "level-reward", Description: "Give a role at a level (leave out the role to remove it)",
 					Options: []discord.ApplicationCommandOption{
 						discord.ApplicationCommandOptionInt{Name: "level", Description: "Level", MinValue: app.Ptr(1), MaxValue: app.Ptr(500), Required: true},
 						discord.ApplicationCommandOptionRole{Name: "role", Description: "Reward role"},
 					},
 				},
 				discord.ApplicationCommandOptionSubCommand{
-					Name: "tickets", Description: "Configure support tickets",
+					Name: "tickets", Description: "Set who answers support tickets",
 					Options: []discord.ApplicationCommandOption{
 						discord.ApplicationCommandOptionRole{Name: "support_role", Description: "Role added to every ticket", Required: true},
 						channelOpt("log_channel", "Channel for ticket transcripts", false),
 					},
 				},
 				discord.ApplicationCommandOptionSubCommand{
-					Name: "birthdays", Description: "Configure birthday announcements",
+					Name: "birthdays", Description: "Birthday announcements (no options: turn off)",
 					Options: []discord.ApplicationCommandOption{
-						channelOpt("channel", "Announcement channel (omit to disable)", false),
+						channelOpt("channel", "Announcement channel", false),
 						discord.ApplicationCommandOptionRole{Name: "role", Description: "Role given for the day"},
 					},
 				},
 				discord.ApplicationCommandOptionSubCommand{
-					Name: "dj", Description: "Set the DJ role (who can play and control music)",
-					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionRole{Name: "role", Description: "DJ role", Required: true}},
-				},
-				discord.ApplicationCommandOptionSubCommand{
-					Name: "dj-mode", Description: "Require the DJ role for music, or let everyone use it",
-					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionString{
-						Name: "mode", Description: "Who can use music", Required: true,
-						Choices: []discord.ApplicationCommandOptionChoiceString{
-							{Name: "DJ role required (default)", Value: "dj"},
-							{Name: "Everyone", Value: "everyone"},
-						}}},
+					Name: "dj", Description: "Limit music to a DJ role (no options: everyone can use it)",
+					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionRole{Name: "role", Description: "Role that can play and control music"}},
 				},
 			},
 		},
@@ -137,7 +138,9 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 }
 
 func (m *Module) Register(r handler.Router) {
-	r.SlashCommand("/ping", m.ping)
+	r.SlashCommand("/help", m.help)
+	r.SlashCommand("/setup", m.setup)
+	r.ButtonComponent("/setup/apply", m.applySetup)
 	r.Route("/timezone", func(r handler.Router) {
 		r.SlashCommand("/set", m.setTimezone)
 		r.SlashCommand("/show", m.showTimezone)
@@ -146,68 +149,84 @@ func (m *Module) Register(r handler.Router) {
 	})
 	r.Route("/config", func(r handler.Router) {
 		r.SlashCommand("/view", m.view)
-		r.SlashCommand("/timezone", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
+		r.SlashCommand("/timezone", m.update(func(d discord.SlashCommandInteractionData, _ *handler.CommandEvent, s *guildcfg.Settings) error {
 			tz := strings.TrimSpace(d.String("timezone"))
-			if !app.ValidTimezone(tz) || strings.EqualFold(tz, "local") {
+			if !app.ValidTimezone(tz) {
 				return app.Errorf("Unknown timezone %q. Pick one from the list or use an IANA name like `Europe/Berlin`.", tz)
 			}
 			s.Timezone = tz
 			return nil
 		}))
 		r.Autocomplete("/timezone", app.TimezoneAutocomplete("timezone"))
-		r.SlashCommand("/modlog", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
+		r.SlashCommand("/modlog", m.update(func(d discord.SlashCommandInteractionData, e *handler.CommandEvent, s *guildcfg.Settings) error {
 			s.ModLogChannel = d.Snowflake("channel")
-			return nil
+			return m.postable(d, e, "channel")
 		}))
-		r.SlashCommand("/warn-escalation", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
+		r.SlashCommand("/warn-escalation", m.update(func(d discord.SlashCommandInteractionData, _ *handler.CommandEvent, s *guildcfg.Settings) error {
 			s.WarnTimeoutAt, s.WarnTimeoutMinutes, s.WarnBanAt = d.Int("timeout_at"), d.Int("timeout_minutes"), d.Int("ban_at")
 			if s.WarnBanAt > 0 && s.WarnTimeoutAt >= s.WarnBanAt {
 				return app.Errorf("`timeout_at` must be lower than `ban_at`.")
 			}
 			return nil
 		}))
-		r.SlashCommand("/welcome", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
-			s.WelcomeChannel = d.Snowflake("channel")
+		// Options that are left out keep their value, so changing one never resets the others.
+		// Leaving out all of them turns the feature off.
+		r.SlashCommand("/welcome", m.update(func(d discord.SlashCommandInteractionData, e *handler.CommandEvent, s *guildcfg.Settings) error {
+			if len(d.Options) == 0 {
+				s.WelcomeChannel = 0
+				return nil
+			}
+			if id, ok := d.OptSnowflake("channel"); ok {
+				s.WelcomeChannel = id
+			}
 			if v, ok := d.OptString("message"); ok {
 				s.WelcomeMessage = v
 			}
 			if v, ok := d.OptString("goodbye"); ok {
 				s.GoodbyeMessage = v
 			}
-			return nil
+			return m.needChannel(d, e, s.WelcomeChannel)
 		}))
-		r.SlashCommand("/autorole", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
-			role := d.Role("role")
-			if role.Managed || role.ID == *d.GuildID() {
-				return app.Errorf("That role can't be assigned.")
-			}
-			if i := slices.Index(s.AutoRoles, role.ID); i >= 0 {
+		r.SlashCommand("/autorole", m.update(func(d discord.SlashCommandInteractionData, e *handler.CommandEvent, s *guildcfg.Settings) error {
+			id := d.Snowflake("role")
+			if i := slices.Index(s.AutoRoles, id); i >= 0 {
 				s.AutoRoles = slices.Delete(s.AutoRoles, i, i+1)
-			} else {
-				s.AutoRoles = append(s.AutoRoles, role.ID)
+				return nil
 			}
-			return nil
+			s.AutoRoles = append(s.AutoRoles, id)
+			return m.grantable(d, e)
 		}))
-		r.SlashCommand("/verify", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
+		r.SlashCommand("/verify", m.update(func(d discord.SlashCommandInteractionData, e *handler.CommandEvent, s *guildcfg.Settings) error {
 			s.VerifyRole = d.Snowflake("role")
-			return nil
+			return m.grantable(d, e)
 		}))
-		r.SlashCommand("/starboard", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
-			s.StarboardChannel = d.Snowflake("channel")
+		r.SlashCommand("/starboard", m.update(func(d discord.SlashCommandInteractionData, e *handler.CommandEvent, s *guildcfg.Settings) error {
+			if len(d.Options) == 0 {
+				s.StarboardChannel = 0
+				return nil
+			}
+			if id, ok := d.OptSnowflake("channel"); ok {
+				s.StarboardChannel = id
+			}
 			if v, ok := d.OptString("emoji"); ok {
+				if _, ok := app.ParseEmoji(v); !ok {
+					return app.Errorf("That doesn't look like a single emoji.")
+				}
 				s.StarboardEmoji = strings.TrimSpace(v)
 			}
 			if v, ok := d.OptInt("threshold"); ok {
 				s.StarboardThreshold = v
 			}
-			return nil
+			return m.needChannel(d, e, s.StarboardChannel)
 		}))
-		r.SlashCommand("/leveling", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
+		r.SlashCommand("/leveling", m.update(func(d discord.SlashCommandInteractionData, e *handler.CommandEvent, s *guildcfg.Settings) error {
 			s.LevelingEnabled = d.Bool("enabled")
-			s.LevelUpChannel = d.Snowflake("channel")
-			return nil
+			if id, ok := d.OptSnowflake("channel"); ok {
+				s.LevelUpChannel = id
+			}
+			return m.postable(d, e, "channel")
 		}))
-		r.SlashCommand("/level-reward", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
+		r.SlashCommand("/level-reward", m.update(func(d discord.SlashCommandInteractionData, e *handler.CommandEvent, s *guildcfg.Settings) error {
 			level := d.Int("level")
 			if role, ok := d.OptRole("role"); ok {
 				if s.LevelRewards == nil {
@@ -217,50 +236,74 @@ func (m *Module) Register(r handler.Router) {
 			} else {
 				delete(s.LevelRewards, level)
 			}
-			return nil
+			return m.grantable(d, e)
 		}))
-		r.SlashCommand("/tickets", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
+		r.SlashCommand("/tickets", m.update(func(d discord.SlashCommandInteractionData, e *handler.CommandEvent, s *guildcfg.Settings) error {
 			s.TicketSupportRole = d.Snowflake("support_role")
-			s.TicketLogChannel = d.Snowflake("log_channel")
-			return nil
-		}))
-		r.SlashCommand("/birthdays", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
-			s.BirthdayChannel = d.Snowflake("channel")
-			s.BirthdayRole = d.Snowflake("role")
-			return nil
-		}))
-		r.SlashCommand("/dj", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
-			role := d.Role("role")
-			if role.ID == *d.GuildID() {
-				return app.Errorf("Pick a specific role. To let everyone use music, run `/config dj-mode mode:Everyone`.")
+			if id, ok := d.OptSnowflake("log_channel"); ok {
+				s.TicketLogChannel = id
 			}
-			s.DJRole = role.ID
-			return nil
+			return m.postable(d, e, "log_channel")
 		}))
-		r.SlashCommand("/dj-mode", m.update(func(d discord.SlashCommandInteractionData, s *guildcfg.Settings) error {
-			s.MusicOpen = d.String("mode") == "everyone"
+		r.SlashCommand("/birthdays", m.update(func(d discord.SlashCommandInteractionData, e *handler.CommandEvent, s *guildcfg.Settings) error {
+			if len(d.Options) == 0 {
+				s.BirthdayChannel, s.BirthdayRole = 0, 0
+				return nil
+			}
+			if id, ok := d.OptSnowflake("channel"); ok {
+				s.BirthdayChannel = id
+			}
+			if id, ok := d.OptSnowflake("role"); ok {
+				s.BirthdayRole = id
+			}
+			if err := m.needChannel(d, e, s.BirthdayChannel); err != nil {
+				return err
+			}
+			return m.grantable(d, e)
+		}))
+		r.SlashCommand("/dj", m.update(func(d discord.SlashCommandInteractionData, e *handler.CommandEvent, s *guildcfg.Settings) error {
+			s.DJRole, s.MusicOpen = d.Snowflake("role"), false
+			if s.DJRole == *e.GuildID() { // @everyone
+				s.DJRole = 0
+			}
 			return nil
 		}))
 	})
 }
 
-func (m *Module) ping(_ discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
-	latency := "n/a"
-	if gw := e.Client().Gateway; gw != nil {
-		latency = gw.Latency().Round(time.Millisecond).String()
+// postable checks that the bot can post in the channel picked for option, if there is one.
+func (m *Module) postable(d discord.SlashCommandInteractionData, e *handler.CommandEvent, option string) error {
+	if id, ok := d.OptSnowflake(option); ok {
+		return app.CheckPostable(m.app.Client, *e.GuildID(), id)
 	}
-	return e.CreateMessage(app.Ephemeral("🏓 Pong! Gateway latency: %s", latency))
+	return nil
+}
+
+// needChannel is postable for features that do nothing until a channel is set.
+func (m *Module) needChannel(d discord.SlashCommandInteractionData, e *handler.CommandEvent, current snowflake.ID) error {
+	if current == 0 {
+		return app.Errorf("Pick a `channel` too, so I know where to post.")
+	}
+	return m.postable(d, e, "channel")
+}
+
+// grantable checks the role picked for the "role" option, if there is one.
+func (m *Module) grantable(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	if id, ok := d.OptSnowflake("role"); ok {
+		return app.CheckGrantable(m.app.Client, *e.GuildID(), e.Member().Member, id)
+	}
+	return nil
 }
 
 // update wraps a settings mutation into a command handler that persists it and shows the new config.
-func (m *Module) update(fn func(discord.SlashCommandInteractionData, *guildcfg.Settings) error) handler.SlashCommandHandler {
+func (m *Module) update(fn func(discord.SlashCommandInteractionData, *handler.CommandEvent, *guildcfg.Settings) error) handler.SlashCommandHandler {
 	return func(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 		guildID := *e.GuildID()
 		var fnErr error
 		cfg, err := m.app.Settings.Update(e.Ctx, guildID, func(s *guildcfg.Settings) {
 			// Update always persists, so mutate a copy and only keep it if validation passes.
-			cp := *s
-			if fnErr = fn(d, &cp); fnErr == nil {
+			cp := s.Clone()
+			if fnErr = fn(d, e, &cp); fnErr == nil {
 				*s = cp
 			}
 		})
@@ -299,11 +342,11 @@ func renderSettings(s guildcfg.Settings) discord.Embed {
 		}
 		return discord.RoleMention(id)
 	}
-	orDefault := func(v, def string) string {
+	template := func(v, def string) string {
 		if v == "" {
 			return def + " *(default)*"
 		}
-		return v
+		return app.Truncate(v, 200)
 	}
 
 	autoRoles := "*none*"
@@ -336,31 +379,29 @@ func renderSettings(s guildcfg.Settings) discord.Embed {
 		leveling = "enabled, announcements: " + ch(s.LevelUpChannel)
 	}
 
-	return discord.Embed{
-		Title: "Server configuration",
-		Color: app.ColorInfo,
-		Fields: []discord.EmbedField{
-			{Name: "General", Value: fmt.Sprintf("Timezone: %s (now %s)", s.TZName(), time.Now().In(s.Loc()).Format("Mon 15:04"))},
-			{Name: "Moderation", Value: "Mod log: " + ch(s.ModLogChannel) + "\nEscalation: " + escalation},
-			{Name: "Onboarding", Value: "Welcome channel: " + ch(s.WelcomeChannel) +
-				"\nWelcome: " + orDefault(s.WelcomeMessage, guildcfg.DefaultWelcomeMessage) +
-				"\nGoodbye: " + orDefault(s.GoodbyeMessage, guildcfg.DefaultGoodbyeMessage) +
-				"\nAuto roles: " + autoRoles + "\nVerify role: " + role(s.VerifyRole)},
-			{Name: "Engagement", Value: fmt.Sprintf("Starboard: %s (%s × %d)\nLeveling: %s\nRewards: %s",
-				ch(s.StarboardChannel), s.StarEmoji(), s.StarThreshold(), leveling, rewards)},
-			{Name: "Utility", Value: "Ticket support: " + role(s.TicketSupportRole) + ", log: " + ch(s.TicketLogChannel) +
-				"\nBirthdays: " + ch(s.BirthdayChannel) + ", role: " + role(s.BirthdayRole)},
-			{Name: "Music", Value: "Access: " + musicAccess(s) + "\nDJ role: " + role(s.DJRole)},
-		},
+	fields := []discord.EmbedField{
+		{Name: "General", Value: fmt.Sprintf("Timezone: %s (now %s)", s.TZName(), time.Now().In(s.Loc()).Format("Mon 15:04"))},
+		{Name: "Moderation", Value: "Mod log: " + ch(s.ModLogChannel) + "\nEscalation: " + escalation},
+		{Name: "Onboarding", Value: "Welcome channel: " + ch(s.WelcomeChannel) +
+			"\nWelcome: " + template(s.WelcomeMessage, guildcfg.DefaultWelcomeMessage) +
+			"\nGoodbye: " + template(s.GoodbyeMessage, guildcfg.DefaultGoodbyeMessage) +
+			"\nAuto roles: " + autoRoles + "\nVerify role: " + role(s.VerifyRole)},
+		{Name: "Engagement", Value: fmt.Sprintf("Starboard: %s (%s × %d)\nLeveling: %s\nRewards: %s",
+			ch(s.StarboardChannel), s.StarEmoji(), s.StarThreshold(), leveling, rewards)},
+		{Name: "Utility", Value: "Ticket support: " + role(s.TicketSupportRole) + ", log: " + ch(s.TicketLogChannel) +
+			"\nBirthdays: " + ch(s.BirthdayChannel) + ", role: " + role(s.BirthdayRole)},
+		{Name: "Music", Value: "Access: " + musicAccess(s) + "\nDJ role: " + role(s.DJRole)},
 	}
+	for i := range fields {
+		fields[i].Value = app.Truncate(fields[i].Value, 1024) // Discord's limit; many reward roles can pass it
+	}
+	return discord.Embed{Title: "Server configuration", Color: app.ColorInfo, Fields: fields}
 }
 
 func musicAccess(s guildcfg.Settings) string {
 	switch {
-	case s.MusicOpen:
+	case s.MusicOpen || s.DJRole == 0:
 		return "everyone"
-	case s.DJRole == 0:
-		return "admins only (no DJ role set: use `/config dj`)"
 	default:
 		return "DJ role and admins"
 	}
@@ -368,7 +409,7 @@ func musicAccess(s guildcfg.Settings) string {
 
 func (m *Module) setTimezone(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
 	tz := strings.TrimSpace(d.String("timezone"))
-	if !app.ValidTimezone(tz) || strings.EqualFold(tz, "local") {
+	if !app.ValidTimezone(tz) {
 		return app.Errorf("Unknown timezone %q. Pick one from the list, or use an IANA name like `Europe/Berlin`.", tz)
 	}
 	if err := m.app.Users.SetTimezone(e.Ctx, e.User().ID, tz); err != nil {

@@ -7,7 +7,7 @@ import (
 
 	"github.com/disgoorg/disgo/discord"
 
-	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/jester/internal/app"
 )
 
 // testPlayer is playing the first letter of titles, with the others queued.
@@ -142,5 +142,33 @@ func TestQueueChoices(t *testing.T) {
 	}
 	if got := pick("1"); len(got) != 1 || got[0] != 1 {
 		t.Errorf("by number: %v", got)
+	}
+}
+
+func TestAdvance(t *testing.T) {
+	p := testPlayer(t, "abc")
+	a := p.Snapshot().Current
+	p.SetLoop(LoopQueue)
+	p.advance(a, skipped)
+	if got := state(p); got != "b|ca" {
+		t.Fatalf("after a skip = %s", got)
+	}
+	p.advance(a, skipped)
+	if got := state(p); got != "b|ca" {
+		t.Errorf("a second advance past the same track skipped another one: %s", got)
+	}
+	p.advance(p.Snapshot().Current, failed)
+	if got := state(p); got != "c|a" {
+		t.Errorf("a broken track went back into the loop: %s", got)
+	}
+}
+
+func TestStoppedPlayerStartsNoTimers(t *testing.T) {
+	p := testPlayer(t, "a")
+	p.shutdown()
+	p.SetAlone(true)
+	p.startIdleTimer()
+	if p.aloneTimer != nil || p.idleTimer != nil {
+		t.Error("a timer of a finished session would end the next one")
 	}
 }

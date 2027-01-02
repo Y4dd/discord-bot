@@ -7,9 +7,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/disgoorg/disgo/discord"
@@ -17,12 +19,15 @@ import (
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/Y4dd/discord-bot/internal/app"
+	"github.com/Y4dd/jester/internal/app"
 )
 
 const maxTranscriptMessages = 2000
 
-type Module struct{ app *app.App }
+type Module struct {
+	app    *app.App
+	openMu sync.Mutex // one at a time, so a double click can't open two tickets
+}
 
 func New(a *app.App) *Module { return &Module{app: a} }
 
@@ -31,9 +36,9 @@ func (m *Module) Name() string { return "tickets" }
 func (m *Module) Commands() []discord.ApplicationCommandCreate {
 	return []discord.ApplicationCommandCreate{
 		discord.SlashCommandCreate{
-			Name: "ticket", Description: "Support tickets", Contexts: app.GuildOnly,
+			Name: "ticket", Description: "Private support threads with the server's team", Contexts: app.GuildOnly,
 			Options: []discord.ApplicationCommandOption{
-				discord.ApplicationCommandOptionSubCommand{Name: "panel", Description: "Post a 'open ticket' button here (needs Manage Server)",
+				discord.ApplicationCommandOptionSubCommand{Name: "panel", Description: "Post an 'open ticket' button here (needs Manage Server)",
 					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionString{Name: "message", Description: "Panel text", MaxLength: app.Ptr(1500)}}},
 				discord.ApplicationCommandOptionSubCommand{Name: "close", Description: "Close this ticket",
 					Options: []discord.ApplicationCommandOption{discord.ApplicationCommandOptionString{Name: "reason", Description: "Reason", MaxLength: app.Ptr(300)}}},
@@ -114,13 +119,21 @@ func (m *Module) open(_ discord.ButtonInteractionData, e *handler.ComponentEvent
 	if cfg.TicketSupportRole == 0 {
 		return app.Errorf("Tickets aren't configured right now.")
 	}
+	if err := e.DeferCreateMessage(true); err != nil {
+		return err
+	}
+	m.openMu.Lock()
+	defer m.openMu.Unlock()
 	if existing, err := m.query(e.Ctx, `WHERE guild_id = ? AND opener_id = ? AND status = 'open'`, int64(guildID), int64(user.ID)); err != nil {
 		return err
 	} else if existing != nil {
-		return app.Errorf("You already have an open ticket: %s", discord.ChannelMention(existing.ThreadID))
-	}
-	if err := e.DeferCreateMessage(true); err != nil {
-		return err
+		if _, err := e.Client().Rest.GetChannel(existing.ThreadID); !app.IsNotFound(err) {
+			return app.Errorf("You already have an open ticket: %s", discord.ChannelMention(existing.ThreadID))
+		}
+		// Someone deleted the thread, which would otherwise lock this member out of tickets for good.
+		if _, err := m.app.DB.ExecContext(e.Ctx, `UPDATE tickets SET status = 'closed', closed_at = ? WHERE id = ?`, time.Now().Unix(), existing.ID); err != nil {
+			return err
+		}
 	}
 	thread, err := e.Client().Rest.CreateThread(e.Channel().ID(), discord.GuildPrivateThreadCreate{
 		Name:                "ticket-" + strings.ToLower(user.Username),
@@ -212,16 +225,20 @@ func (m *Module) close(ctx context.Context, e responder, t *ticket, reason strin
 	}
 	if cfg.TicketLogChannel != 0 {
 		transcript, count, err := m.transcript(t.ThreadID)
-		if err == nil {
+		if err != nil {
+			m.app.Logger.Warn("ticket transcript", slog.Any("err", err), slog.Int64("ticket", t.ID))
+		} else {
 			desc := fmt.Sprintf("Opened by %s · closed by %s · %d messages", discord.UserMention(t.OpenerID), e.User().Mention(), count)
 			if reason != "" {
 				desc += "\nReason: " + reason
 			}
-			_, _ = m.app.Client.Rest.CreateMessage(cfg.TicketLogChannel, discord.MessageCreate{
+			if _, err := m.app.Client.Rest.CreateMessage(cfg.TicketLogChannel, discord.MessageCreate{
 				Embeds:          []discord.Embed{{Title: fmt.Sprintf("Ticket #%d closed", t.ID), Description: desc, Color: app.ColorWarn}},
 				Files:           []*discord.File{discord.NewFile(fmt.Sprintf("ticket-%d.txt", t.ID), "", bytes.NewReader(transcript))},
 				AllowedMentions: &discord.AllowedMentions{},
-			})
+			}); err != nil {
+				m.app.Logger.Warn("post ticket transcript", slog.Any("err", err), slog.Int64("ticket", t.ID))
+			}
 		}
 	}
 	text := "🔒 Ticket closed by " + e.User().Mention()

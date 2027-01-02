@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Y4dd/discord-bot/internal/db"
+	"github.com/Y4dd/jester/internal/db"
 )
 
 func newTestScheduler(t *testing.T) *Scheduler {
