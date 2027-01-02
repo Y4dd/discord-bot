@@ -742,6 +742,44 @@ func testEventChanges(w *world) {
 	if s := series(); !s.NextStart.Equal(day.AddDate(0, 0, 35)) {
 		w.t.Errorf("a stuck event didn't continue: %+v", s)
 	}
+
+	// Who and where reminders ping can change.
+	remind := func(channel snowflake.ID) obj {
+		w.t.Helper()
+		before := len(w.inChannel(channel))
+		w.due("event:2:remind:15")
+		said := w.inChannel(channel)
+		if len(said) != before+1 {
+			w.t.Fatalf("%d reminders in the channel", len(said)-before)
+		}
+		// The next one is scheduled again.
+		w.ok(owner, "/event edit", obj{"event": 2, "reminders": "15m"})
+		return said[len(said)-1]
+	}
+	manager := &person{id: member.id, name: member.name, perms: discord.PermissionManageEvents}
+	w.refused(w.run(manager, general, "/event edit", obj{"event": 2, "ping_role": guildID}), "Mention Everyone")
+	w.refused(w.run(manager, general, "/event create", obj{"location": "x", "ping_role": guildID}), "Mention Everyone")
+	w.refused(w.run(owner, general, "/event edit", obj{"event": 2, "reminder_channel": support}), "yourself")
+	w.botLacks = discord.PermissionMentionEveryone
+	w.refused(w.run(owner, general, "/event edit", obj{"event": 2, "ping_role": red}), "can't ping")
+	w.botLacks = 0
+	w.says(w.ok(owner, "/event edit", obj{"event": 2, "ping_role": guildID, "reminder_channel": board}), "pinging @everyone")
+	if m := string(encode(remind(board))); !strings.Contains(m, "@everyone") || !strings.Contains(m, `"parse":["everyone"]`) {
+		w.t.Errorf("reminder for everyone: %s", m)
+	}
+	w.ok(owner, "/event edit", obj{"event": 2, "no_ping": true})
+	if m := string(encode(remind(board))); strings.Contains(m, "@everyone") {
+		w.t.Errorf("still pings everyone: %s", m)
+	}
+	w.mu.Lock()
+	gone := w.channels[board]
+	delete(w.channels, board)
+	w.mu.Unlock()
+	w.due("event:2:remind:15")
+	w.says(string(encode(w.sent())), "couldn't post the reminder for your event **Chess**")
+	w.mu.Lock()
+	w.channels[board], w.logs = gone, nil // the warning is expected
+	w.mu.Unlock()
 	w.ok(owner, "/event cancel", obj{"event": 2, "scope": "series"})
 }
 
@@ -915,6 +953,17 @@ func testPlaylists(w *world) {
 	}
 	w.posted(general, "I'm restarting")
 	w.refused(w.run(member, general, "/skip", nil), "Nothing is playing")
+	for _, m := range w.mods {
+		if mm, ok := m.(*music.Module); ok { // like the dashboard, which has no text channel
+			mem, _ := w.client.Caches.Member(guildID, member.id)
+			if _, err := mm.PlayQuery(w.t.Context(), music.PlayRequest{GuildID: guildID, VoiceChannel: lounge, Member: &discord.ResolvedMember{Member: mem}}, "from the web", false); err != nil {
+				w.t.Fatal(err)
+			}
+			w.posted(lounge, "/music/stop")
+			mm.Shutdown(w.t.Context())
+			w.posted(lounge, "Bring back the queue (1)")
+		}
+	}
 	if w.panels() != 0 {
 		w.t.Error("a now-playing message stayed behind")
 	}

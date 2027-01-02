@@ -113,6 +113,9 @@ func (m *Module) Commands() []discord.ApplicationCommandCreate {
 							ChannelTypes: []discord.ChannelType{discord.ChannelTypeGuildVoice, discord.ChannelTypeGuildStageVoice}},
 						discord.ApplicationCommandOptionString{Name: "location", Description: "New location (external events)", MaxLength: app.Ptr(100)},
 						discord.ApplicationCommandOptionRole{Name: "ping_role", Description: "New reminder ping role"},
+						discord.ApplicationCommandOptionBool{Name: "no_ping", Description: "Stop pinging a role in reminders"},
+						discord.ApplicationCommandOptionChannel{Name: "reminder_channel", Description: "New channel for reminders (at first: where the event was created)",
+							ChannelTypes: []discord.ChannelType{discord.ChannelTypeGuildText, discord.ChannelTypeGuildNews}},
 						discord.ApplicationCommandOptionString{Name: "reminders", Description: "New reminders, e.g. '1d, 1h' or 'none'"},
 					},
 				},
@@ -200,6 +203,9 @@ func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.Comman
 		dr.customRule = rule
 	}
 	dr.pingRole = d.Snowflake("ping_role")
+	if err := checkPing(e, dr.pingRole); err != nil {
+		return err
+	}
 	if r, ok := d.OptString("reminders"); ok {
 		rem, err := ParseReminders(r, app.ParseDuration)
 		if err != nil {
@@ -211,6 +217,30 @@ func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.Comman
 	nonce := e.ID().String()
 	m.keepDraft(nonce, dr)
 	return e.Modal(createForm(nonce, dr))
+}
+
+// checkPing makes sure reminders can ping the role, and that whoever asks for @everyone may use it.
+func checkPing(e *handler.CommandEvent, roleID snowflake.ID) error {
+	everyone := roleID == *e.GuildID()
+	if everyone && !e.Member().Permissions.Has(discord.PermissionMentionEveryone) {
+		return app.Errorf("You need the **Mention Everyone** permission to have me ping everyone.")
+	}
+	role, ok := e.Client().Caches.Role(*e.GuildID(), roleID)
+	if p := e.AppPermissions(); ok && p != nil && !p.Has(discord.PermissionMentionEveryone) && (everyone || !role.Mentionable) {
+		if everyone {
+			return app.Errorf("I need the **Mention Everyone** permission to ping everyone.")
+		}
+		return app.Errorf("I can't ping %s. Allow anyone to mention that role (Server Settings → Roles), or give me **Mention Everyone**.", role.Mention())
+	}
+	return nil
+}
+
+// pingMention is how the series' role is written in a message.
+func (s *Series) pingMention() string {
+	if s.PingRole == s.GuildID { // @everyone is a role too, but is mentioned differently
+		return "@everyone"
+	}
+	return discord.RoleMention(s.PingRole)
 }
 
 func (m *Module) keepDraft(nonce string, dr draft) {
@@ -583,8 +613,12 @@ func (m *Module) runRemind(ctx context.Context, job scheduler.Job) error {
 	content := fmt.Sprintf("⏰ **%s** starts %s! %s\n", s.Name, app.Timestamp(s.NextStart, "R"), eventURL(s))
 	allowed := &discord.AllowedMentions{Users: first}
 	if s.PingRole != 0 {
-		content += discord.RoleMention(s.PingRole) + " "
-		allowed.Roles = []snowflake.ID{s.PingRole}
+		content += s.pingMention() + " "
+		if s.PingRole == s.GuildID {
+			allowed.Parse = []discord.AllowedMentionType{discord.AllowedMentionTypeEveryone}
+		} else {
+			allowed.Roles = []snowflake.ID{s.PingRole}
+		}
 	}
 	content += pings(first)
 	_, err = m.app.Client.Rest.CreateMessage(s.AnnounceChannel, discord.MessageCreate{
@@ -595,6 +629,11 @@ func (m *Module) runRemind(ctx context.Context, job scheduler.Job) error {
 	})
 	if app.IsForbidden(err) || app.IsNotFound(err) {
 		m.app.Logger.Warn("can't post event reminder", slog.Int64("series", s.ID), slog.Int("minutes", p.Minutes))
+		if dm, err := m.app.Client.Rest.CreateDMChannel(s.CreatorID); err == nil { // best effort: they may not accept DMs
+			_, _ = m.app.Client.Rest.CreateMessage(dm.ID(), discord.MessageCreate{Content: fmt.Sprintf(
+				"⚠️ I couldn't post the reminder for your event **%s** (#%d): its channel was deleted, or I can't post there any more. Pick another one with `/event edit reminder_channel`.",
+				s.Name, s.ID)})
+		}
 		return nil
 	}
 	if err != nil {
@@ -678,7 +717,10 @@ func (m *Module) seriesEmbed(ctx context.Context, s *Series) discord.Embed {
 		for i, mins := range s.Reminders {
 			parts[i] = app.FormatDuration(time.Duration(mins) * time.Minute)
 		}
-		reminders = strings.Join(parts, ", ") + " before"
+		reminders = strings.Join(parts, ", ") + " before, in " + discord.ChannelMention(s.AnnounceChannel)
+		if s.PingRole != 0 {
+			reminders += ", pinging " + s.pingMention()
+		}
 	}
 	fields := []discord.EmbedField{
 		{Name: "When", Value: fmt.Sprintf("%s (%s)\nLocal: %s %s", app.Timestamp(s.NextStart, "F"), app.Timestamp(s.NextStart, "R"),
@@ -859,7 +901,23 @@ func (m *Module) edit(d discord.SlashCommandInteractionData, e *handler.CommandE
 		reschedule = true
 	}
 	if r, ok := d.OptRole("ping_role"); ok {
+		if err := checkPing(e, r.ID); err != nil {
+			return err
+		}
 		s.PingRole = r.ID
+	}
+	if d.Bool("no_ping") {
+		s.PingRole = 0
+	}
+	if id, ok := d.OptSnowflake("reminder_channel"); ok {
+		if err := app.CheckPostable(e.Client(), s.GuildID, id); err != nil {
+			return err
+		}
+		const need = discord.PermissionViewChannel | discord.PermissionSendMessages
+		if ch, ok := d.OptChannel("reminder_channel"); ok && !ch.Permissions.Has(need) { // the member's own, from Discord
+			return app.Errorf("You can't post in %s yourself, so you can't have me do it.", discord.ChannelMention(id))
+		}
+		s.AnnounceChannel = id
 	}
 	if v, ok := d.OptString("reminders"); ok {
 		rem, err := ParseReminders(v, app.ParseDuration)

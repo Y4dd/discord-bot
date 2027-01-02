@@ -165,7 +165,7 @@ func (m *Module) join(ctx context.Context, guildID, channelID, textChannel snowf
 		if cur := p.Channel(); cur != channelID {
 			return nil, app.Errorf("I'm already playing in %s. Join that channel instead.", discord.ChannelMention(cur))
 		}
-		if textChannel != 0 { // the dashboard has none: keep posting where the session started
+		if textChannel != 0 { // the dashboard has none: keep posting where the bot did
 			p.mu.Lock()
 			p.textChannel = textChannel
 			p.mu.Unlock()
@@ -204,6 +204,9 @@ func (m *Module) join(ctx context.Context, guildID, channelID, textChannel snowf
 			return nil, app.Errorf("Timed out connecting to voice. Please try again.")
 		}
 		return nil, fmt.Errorf("open voice connection: %w", err)
+	}
+	if textChannel == 0 { // started from the dashboard: use the voice channel's own chat
+		textChannel = channelID
 	}
 	p := newPlayer(m, guildID, channelID, textChannel, conn)
 	conn.SetOpusFrameProvider(p)

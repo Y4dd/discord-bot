@@ -74,9 +74,9 @@ func (st *Store) Create(ctx context.Context, s *Series) error {
 func (st *Store) Save(ctx context.Context, s *Series) error {
 	_, err := st.db.ExecContext(ctx,
 		`UPDATE event_series SET name = ?, description = ?, channel_id = ?, location = ?, duration_s = ?, rrule = ?, dtstart = ?, next_start = ?, slot = ?,
-		   discord_event_id = ?, ping_role_id = ?, reminders = ?, status = ? WHERE id = ?`,
+		   discord_event_id = ?, announce_channel_id = ?, ping_role_id = ?, reminders = ?, status = ? WHERE id = ?`,
 		s.Name, s.Description, int64(s.ChannelID), s.Location, int64(s.Duration.Seconds()), s.RRule, s.DTStart.Unix(), s.NextStart.Unix(), s.Slot.Unix(),
-		int64(s.DiscordEventID), int64(s.PingRole), joinInts(s.Reminders), s.Status, s.ID)
+		int64(s.DiscordEventID), int64(s.AnnounceChannel), int64(s.PingRole), joinInts(s.Reminders), s.Status, s.ID)
 	return err
 }
 

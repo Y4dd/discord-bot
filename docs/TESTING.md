@@ -178,6 +178,9 @@ Start this early: the occurrence rollover takes a few minutes.
   occurrence, a one-off is gone from `/event list`.
 - [ ] 4.16c Stop the bot, move an event in Discord, start the bot → it starts at the new time.
 - [ ] 4.16d Take **Manage Events** from the bot until a repeating event ends → "I couldn't create the next …" in its channel. Give it back → after the next retry (at most about 2 hours later) or a restart, the next occurrence exists.
+- [ ] 4.16e `/event edit event:<daily> reminder_channel:#levels` → the embed names that channel, and the next reminder is posted there.
+  Delete the channel before another reminder → you get a DM that says how to pick a new one.
+- [ ] 4.16f `/event edit ping_role:@everyone` as the member with Manage Events but without Mention Everyone → refused. As the owner → the reminder pings everyone. `no_ping:True` → it stops.
 - [ ] 4.17 `/event cancel event:<daily> scope:Only the next occurrence` → "Skipped …, next occurrence …" and a new Discord event a day later.
 - [ ] 4.18 `/event cancel scope:The entire series` → cancelled, gone from `/event list` and the Discord Events list.
 - [ ] 4.19 Restart the bot between a reminder being scheduled and firing → it still fires.
@@ -237,6 +240,7 @@ Leave it open to everyone for the rest of this section so the member can help te
 - [ ] 5.90c `/play` a YouTube channel link → its videos are queued by name. Playing an artist's page with albums plays one song per entry, never a whole album as one.
 - [ ] 5.91 Restart the bot while music plays → "I'm restarting, so the music stopped", and the now-playing message is gone.
 - [ ] 5.92 Once it is back, press **Bring back the queue** on that message → the interrupted song starts over and the rest follows. The button disappears.
+- [ ] 5.92a Start music from the dashboard → the now-playing message is in the voice channel's own chat, and after a restart so is the **Bring back the queue** button.
 - [ ] 5.93 Leave the voice channel with songs queued → after 2 minutes the bot leaves, and its message has the same button.
 
 ---
