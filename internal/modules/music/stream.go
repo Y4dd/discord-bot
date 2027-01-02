@@ -115,7 +115,7 @@ func (m *Module) startStream(parent context.Context, source string, seek time.Du
 			return
 		}
 		switch {
-		case ytErr != nil && frames == 0:
+		case ytErr != nil && (frames == 0 || ffErr == nil): // ffmpeg takes a download that breaks off for the end of the song
 			s.err = fmt.Errorf("yt-dlp: %s", orDefault(lastLine(ytdlpErr.String()), ytErr.Error()))
 		case ffErr != nil:
 			s.err = fmt.Errorf("ffmpeg: %s", orDefault(lastLine(ffmpegErr.String()), ffErr.Error()))
