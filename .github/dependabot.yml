@@ -1,0 +1,20 @@
+# One pull request a month with every update. The Dockerfile's images are left out:
+# their tags already get patches on each deploy, and its Go version has to change
+# together with GO_VERSION in workflows/ci.yml.
+version: 2
+
+multi-ecosystem-groups:
+  monthly:
+    schedule:
+      interval: monthly
+
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    patterns: ["*"]
+    multi-ecosystem-group: monthly
+
+  - package-ecosystem: github-actions
+    directory: /
+    patterns: ["*"]
+    multi-ecosystem-group: monthly
