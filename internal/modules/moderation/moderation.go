@@ -180,7 +180,7 @@ var actionColors = map[Action]int{
 func caseEmbed(c *Case) discord.Embed {
 	title := fmt.Sprintf("Case #%d · %s", c.CaseNo, strings.ToUpper(string(c.Action)))
 	if c.Action == ActionWarn && !c.Active {
-		title += " (revoked)"
+		title += " (no longer counts)"
 	}
 	target := discord.UserMention(c.TargetID) + fmt.Sprintf(" (`%d`)", c.TargetID)
 	if c.OnChannel() {
@@ -330,7 +330,7 @@ func (m *Module) history(d discord.SlashCommandInteractionData, e *handler.Comma
 	for _, c := range cases {
 		mark := ""
 		if c.Action == ActionWarn && !c.Active {
-			mark = " ~~revoked~~"
+			mark = " · no longer counts"
 		}
 		fmt.Fprintf(&b, "**#%d** `%s`%s · %s · %s\n", c.CaseNo, c.Action, mark, app.Timestamp(c.CreatedAt, "R"), app.Truncate(c.Reason, 80))
 	}

@@ -83,7 +83,7 @@ except `/lock` and `/unlock`, which announce themselves on purpose.
   (check from the member account that nothing appeared). Case #1 in mod log, member gets a DM.
 - [ ] 2.2 `/warn` again → 2 warnings, **and** "Escalated: timed out for 1m". Member can't type for 1 minute.
 - [ ] 2.3 `/case history user:@member` → history listing both warns and the auto timeout.
-- [ ] 2.4 `/case revoke case:1` → revoked. `/case history` shows it struck through and "1 active warning".
+- [ ] 2.4 `/case revoke case:1` → revoked. `/case history` shows "no longer counts" and "1 active warning".
 - [ ] 2.5 `/case revoke case:1` again → error "already revoked". `/case revoke` on the timeout case → error "not a warning".
 - [ ] 2.6 `/case clear user:@member` → "Revoked 1 warning".
 - [ ] 2.7 `/case show case:2` → shows that case. `/case reason case:2 reason:updated` → `/case show case:2` shows the new reason.
