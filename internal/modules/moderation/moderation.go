@@ -221,6 +221,19 @@ func (m *Module) respondCase(e *handler.CommandEvent, c *Case, summary string) e
 	return err
 }
 
+// recordDone records and confirms something that has already happened in Discord. So if it can't be saved, because the
+// disk is full, say, it must not look as if it failed.
+func (m *Module) recordDone(e *handler.CommandEvent, c *Case, summary string) error {
+	err := m.record(e.Ctx, c)
+	if err == nil {
+		return m.respondCase(e, c, summary)
+	}
+	m.app.Logger.Error("save case", slog.Any("err", err), slog.String("guild", c.GuildID.String()), slog.String("action", string(c.Action)))
+	summary += "\n⚠️ I couldn't save this as a case, so it's missing from their history and the mod log."
+	_, err = e.UpdateInteractionResponse(discord.MessageUpdate{Content: &summary, AllowedMentions: &discord.AllowedMentions{}})
+	return err
+}
+
 // done confirms a change to the moderator only. The answer must have been deferred.
 func done(e *handler.CommandEvent, format string, args ...any) error {
 	_, err := e.UpdateInteractionResponse(discord.MessageUpdate{Embeds: app.Ptr(app.Success(format, args...).Embeds)})
@@ -412,10 +425,7 @@ func (m *Module) kick(d discord.SlashCommandInteractionData, e *handler.CommandE
 		return fmt.Errorf("kick: %w", err)
 	}
 	c := &Case{GuildID: guildID, Action: ActionKick, TargetID: target.User.ID, ModeratorID: e.User().ID, Reason: r}
-	if err := m.record(e.Ctx, c); err != nil {
-		return err
-	}
-	return m.respondCase(e, c, fmt.Sprintf("👢 Kicked %s.", target.User.Mention()))
+	return m.recordDone(e, c, fmt.Sprintf("👢 Kicked %s.", target.User.Mention()))
 }
 
 func (m *Module) ban(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -454,21 +464,20 @@ func (m *Module) ban(d discord.SlashCommandInteractionData, e *handler.CommandEv
 	if err := e.Client().Rest.AddBan(guildID, user.ID, deleteFor, rest.WithReason(r)); err != nil {
 		return fmt.Errorf("ban: %w", err)
 	}
+	summary := fmt.Sprintf("🔨 %s %s.", capitalize(verb), user.Mention())
 	if dur > 0 {
 		if _, err := m.app.Scheduler.Schedule(e.Ctx, jobUnban, time.Now().Add(dur),
 			unbanPayload{GuildID: guildID, UserID: user.ID},
 			scheduler.ScheduleOpts{GuildID: guildID, Key: unbanKey(guildID, user.ID)}); err != nil {
-			return fmt.Errorf("schedule unban: %w", err)
+			m.app.Logger.Error("schedule unban", slog.Any("err", err), slog.String("guild", guildID.String()), slog.String("user", user.ID.String()))
+			summary += "\n⚠️ I couldn't save when this ban ends, so I won't lift it. Use `/unban` when it's over."
 		}
 	} else {
 		// A permanent ban overrides any pending temp-ban expiry.
 		_, _ = m.app.Scheduler.CancelKey(e.Ctx, unbanKey(guildID, user.ID))
 	}
 	c := &Case{GuildID: guildID, Action: action, TargetID: user.ID, ModeratorID: e.User().ID, Reason: r, Duration: dur}
-	if err := m.record(e.Ctx, c); err != nil {
-		return err
-	}
-	return m.respondCase(e, c, fmt.Sprintf("🔨 %s %s.", capitalize(verb), user.Mention()))
+	return m.recordDone(e, c, summary)
 }
 
 type unbanPayload struct {
@@ -519,10 +528,7 @@ func (m *Module) unban(d discord.SlashCommandInteractionData, e *handler.Command
 	}
 	_, _ = m.app.Scheduler.CancelKey(e.Ctx, unbanKey(guildID, userID))
 	c := &Case{GuildID: guildID, Action: ActionUnban, TargetID: userID, ModeratorID: e.User().ID, Reason: r}
-	if err := m.record(e.Ctx, c); err != nil {
-		return err
-	}
-	return m.respondCase(e, c, fmt.Sprintf("✅ Unbanned %s.", discord.UserMention(userID)))
+	return m.recordDone(e, c, fmt.Sprintf("✅ Unbanned %s.", discord.UserMention(userID)))
 }
 
 // ---- timeouts ----
@@ -557,10 +563,7 @@ func (m *Module) timeout(d discord.SlashCommandInteractionData, e *handler.Comma
 	}
 	m.notify(target.User.ID, guildID, "timed out for "+app.FormatDuration(dur)+": "+r)
 	c := &Case{GuildID: guildID, Action: ActionTimeout, TargetID: target.User.ID, ModeratorID: e.User().ID, Reason: r, Duration: dur}
-	if err := m.record(e.Ctx, c); err != nil {
-		return err
-	}
-	return m.respondCase(e, c, fmt.Sprintf("🔇 Timed out %s until %s.", target.User.Mention(), app.Timestamp(until, "f")))
+	return m.recordDone(e, c, fmt.Sprintf("🔇 Timed out %s until %s.", target.User.Mention(), app.Timestamp(until, "f")))
 }
 
 func (m *Module) untimeout(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
@@ -581,10 +584,7 @@ func (m *Module) untimeout(d discord.SlashCommandInteractionData, e *handler.Com
 		return fmt.Errorf("untimeout: %w", err)
 	}
 	c := &Case{GuildID: guildID, Action: ActionUntimeout, TargetID: target.User.ID, ModeratorID: e.User().ID, Reason: r}
-	if err := m.record(e.Ctx, c); err != nil {
-		return err
-	}
-	return m.respondCase(e, c, fmt.Sprintf("🔊 Removed timeout for %s.", target.User.Mention()))
+	return m.recordDone(e, c, fmt.Sprintf("🔊 Removed timeout for %s.", target.User.Mention()))
 }
 
 // ---- channel tools ----
@@ -716,10 +716,10 @@ func (m *Module) lock(locked bool) handler.SlashCommandHandler {
 				return err
 			}
 			allow, deny = allow.Remove(send), deny.Add(send)
-		case err == nil:
-			allow, deny = allow.Remove(send).Add(discord.Permissions(oldAllow)), deny.Remove(send).Add(discord.Permissions(oldDeny))
 		case deny&send == 0:
 			return app.Errorf("This channel isn't locked.")
+		case err == nil:
+			allow, deny = allow.Remove(send).Add(discord.Permissions(oldAllow)), deny.Remove(send).Add(discord.Permissions(oldDeny))
 		default: // locked by hand, or before locks were remembered
 			deny = deny.Remove(send)
 		}
@@ -733,7 +733,8 @@ func (m *Module) lock(locked bool) handler.SlashCommandHandler {
 		}
 		if !locked {
 			if _, err := m.app.DB.ExecContext(e.Ctx, `DELETE FROM channel_locks WHERE channel_id = ?`, int64(channelID)); err != nil {
-				return err
+				// The channel is open already, and the next lock replaces what's left here.
+				m.app.Logger.Error("forget channel lock", slog.Any("err", err), slog.String("channel", channelID.String()))
 			}
 		}
 		action, text := ActionUnlock, "🔓 Channel unlocked."
