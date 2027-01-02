@@ -278,20 +278,36 @@ func (m *Module) finish(ctx context.Context, guildID snowflake.ID, id int64) err
 	if err := m.saveResult(ctx, g); err != nil {
 		return err
 	}
-	if err := m.announce(g, len(entries), "", g.WinnerIDs); err != nil {
+	if err := m.tell(ctx, g, len(entries), "", g.WinnerIDs); err != nil {
 		m.app.Logger.Warn("announce giveaway result", slog.Any("err", err), slog.Int64("giveaway", g.ID))
-		// The result is saved, so running this job again would stop early. Announcing gets its own.
-		_, err = m.app.Scheduler.Schedule(ctx, jobTell, time.Now().Add(time.Minute), map[string]int64{"id": g.ID},
-			scheduler.ScheduleOpts{GuildID: guildID, Key: tellKey(g.ID)})
-		return err
 	}
 	return nil
 }
 
-func tellKey(id int64) string { return fmt.Sprintf("giveaway-tell:%d", id) }
+type tellPayload struct {
+	ID      int64
+	Prefix  string
+	Winners []snowflake.ID
+}
+
+// tell announces a saved result, now or, if Discord has problems, by a job that keeps trying. A result that is still
+// waiting for that is out of date, so this replaces it. It only fails if the bot can't post in the channel.
+func (m *Module) tell(ctx context.Context, g *giveaway, entries int, prefix string, winners []snowflake.ID) error {
+	key := fmt.Sprintf("giveaway-tell:%d", g.ID)
+	if _, err := m.app.Scheduler.CancelKey(ctx, key); err != nil {
+		return err
+	}
+	err := m.announce(g, entries, prefix, winners)
+	if err == nil || app.IsNotFound(err) || app.IsForbidden(err) {
+		return err
+	}
+	_, err = m.app.Scheduler.Schedule(ctx, jobTell, time.Now().Add(time.Minute), tellPayload{g.ID, prefix, winners},
+		scheduler.ScheduleOpts{GuildID: g.GuildID, Key: key})
+	return err
+}
 
 func (m *Module) runTell(ctx context.Context, job scheduler.Job) error {
-	var p struct{ ID int64 }
+	var p tellPayload
 	if err := job.Decode(&p); err != nil {
 		return nil
 	}
@@ -300,7 +316,7 @@ func (m *Module) runTell(ctx context.Context, job scheduler.Job) error {
 	if err != nil || g == nil {
 		return err
 	}
-	err = m.announce(g, m.entryCount(ctx, g.ID), "", g.WinnerIDs)
+	err = m.announce(g, m.entryCount(ctx, g.ID), p.Prefix, p.Winners)
 	if app.IsNotFound(err) || app.IsForbidden(err) { // the channel is gone or closed to the bot
 		return nil
 	}
@@ -434,11 +450,7 @@ func (m *Module) reroll(d discord.SlashCommandInteractionData, e *handler.Comman
 	if err := m.saveResult(e.Ctx, g); err != nil {
 		return err
 	}
-	// Announcing the first draw may still be waiting for a retry, and those winners are out of date now.
-	if _, err := m.app.Scheduler.CancelKey(e.Ctx, tellKey(g.ID)); err != nil {
-		return err
-	}
-	if err := m.announce(g, len(entries), "🔄 Reroll! ", fresh); err != nil {
+	if err := m.tell(e.Ctx, g, len(entries), "🔄 Reroll! ", fresh); err != nil {
 		return err
 	}
 	return done(e, "Rerolled giveaway #%d.", g.ID)

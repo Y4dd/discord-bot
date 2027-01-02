@@ -35,11 +35,21 @@ func (m *Module) Register(handler.Router)                      {}
 func (m *Module) Listeners() []bot.EventListener {
 	return []bot.EventListener{
 		app.AsyncListener(m.app.Logger, func(e *events.GuildMessageReactionAdd) {
-			m.handle(e.GuildID, e.ChannelID, e.MessageID, e.Emoji)
+			m.onReaction(e.GuildID, e.ChannelID, e.MessageID, e.Emoji)
 		}),
 		app.AsyncListener(m.app.Logger, func(e *events.GuildMessageReactionRemove) {
-			m.handle(e.GuildID, e.ChannelID, e.MessageID, e.Emoji)
+			m.onReaction(e.GuildID, e.ChannelID, e.MessageID, e.Emoji)
 		}),
+		app.AsyncListener(m.app.Logger, func(e *events.GuildMessageReactionRemoveEmoji) {
+			m.onReaction(e.GuildID, e.ChannelID, e.MessageID, e.Emoji)
+		}),
+		app.AsyncListener(m.app.Logger, func(e *events.GuildMessageReactionRemoveAll) {
+			m.update(e.GuildID, e.ChannelID, e.MessageID, false)
+		}),
+		app.AsyncListener(m.app.Logger, func(e *events.GuildMessageUpdate) {
+			m.update(e.GuildID, e.ChannelID, e.MessageID, false)
+		}),
+		app.AsyncListener(m.app.Logger, func(e *events.GuildMessageDelete) { m.remove(e.GuildID, e.MessageID) }),
 	}
 }
 
@@ -55,10 +65,9 @@ func matches(cfg guildcfg.Settings, id snowflake.ID, name string) bool {
 	return id == 0 && name == want.Name
 }
 
-func (m *Module) handle(guildID, channelID, messageID snowflake.ID, emoji discord.PartialEmoji) {
-	ctx := context.Background()
-	cfg, err := m.app.Settings.Get(ctx, guildID)
-	if err != nil || cfg.StarboardChannel == 0 || channelID == cfg.StarboardChannel {
+func (m *Module) onReaction(guildID, channelID, messageID snowflake.ID, emoji discord.PartialEmoji) {
+	cfg, err := m.app.Settings.Get(context.Background(), guildID)
+	if err != nil {
 		return
 	}
 	var eid snowflake.ID
@@ -69,12 +78,58 @@ func (m *Module) handle(guildID, channelID, messageID snowflake.ID, emoji discor
 	if emoji.Name != nil {
 		ename = *emoji.Name
 	}
-	if !matches(cfg, eid, ename) {
+	if matches(cfg, eid, ename) {
+		m.update(guildID, channelID, messageID, true)
+	}
+}
+
+// find returns the starboard's copy of a message, or 0 if it has none.
+func (m *Module) find(ctx context.Context, messageID snowflake.ID) (snowflake.ID, error) {
+	var id int64
+	err := m.app.DB.QueryRowContext(ctx, `SELECT starboard_message_id FROM starboard_posts WHERE source_message_id = ?`, int64(messageID)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return snowflake.ID(id), err
+}
+
+// remove takes a message that was deleted off the starboard too: its author or a moderator wanted it gone.
+func (m *Module) remove(guildID, messageID snowflake.ID) {
+	ctx := context.Background()
+	defer m.mu.Lock(guildID)()
+	starMsg, err := m.find(ctx, messageID)
+	if err == nil && starMsg == 0 {
+		return
+	}
+	cfg, cfgErr := m.app.Settings.Get(ctx, guildID)
+	if err = errors.Join(err, cfgErr); err == nil && cfg.StarboardChannel != 0 {
+		err = m.app.Client.Rest.DeleteMessage(cfg.StarboardChannel, starMsg)
+	}
+	if err != nil && !app.IsNotFound(err) {
+		m.app.Logger.Warn("remove from the starboard", slog.Any("err", err), slog.String("guild", guildID.String()))
+		return
+	}
+	_, _ = m.app.DB.ExecContext(ctx, `DELETE FROM starboard_posts WHERE source_message_id = ?`, int64(messageID))
+}
+
+// update brings the starboard's copy of a message up to date. With add, a message that has enough stars gets one.
+func (m *Module) update(guildID, channelID, messageID snowflake.ID, add bool) {
+	ctx := context.Background()
+	cfg, err := m.app.Settings.Get(ctx, guildID)
+	if err != nil || cfg.StarboardChannel == 0 || channelID == cfg.StarboardChannel {
 		return
 	}
 
 	defer m.mu.Lock(guildID)()
 
+	starMsg, err := m.find(ctx, messageID)
+	if err != nil {
+		m.app.Logger.Warn("starboard lookup", slog.Any("err", err))
+		return
+	}
+	if starMsg == 0 && !add {
+		return
+	}
 	msg, err := m.app.Client.Rest.GetMessage(channelID, messageID)
 	if err != nil {
 		return
@@ -86,26 +141,21 @@ func (m *Module) handle(guildID, channelID, messageID snowflake.ID, emoji discor
 		}
 	}
 
-	var starMsg int64
-	err = m.app.DB.QueryRowContext(ctx, `SELECT starboard_message_id FROM starboard_posts WHERE source_message_id = ?`, int64(messageID)).Scan(&starMsg)
-	exists := err == nil
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		m.app.Logger.Warn("starboard lookup", slog.Any("err", err))
-		return
-	}
-
 	content := fmt.Sprintf("%s **%d** · %s", cfg.StarEmoji(), stars, discord.ChannelMention(channelID))
+	share := shareable(m.app.Client.Caches, channelID, cfg.StarboardChannel)
 	switch {
-	case exists:
-		// Keep the post once it made it, just update the count.
-		if _, err := m.app.Client.Rest.UpdateMessage(cfg.StarboardChannel, snowflake.ID(starMsg), discord.MessageUpdate{Content: &content}); err != nil {
-			if app.IsNotFound(err) {
-				_, _ = m.app.DB.ExecContext(ctx, `DELETE FROM starboard_posts WHERE source_message_id = ?`, int64(messageID))
-			}
+	case starMsg != 0:
+		// Keep the post once it made it, just update it. If it was deleted, a moderator didn't want it there: don't
+		// post it again.
+		edit := discord.MessageUpdate{Content: &content}
+		if share { // the channel may have become private since
+			edit.Embeds = &[]discord.Embed{starEmbed(msg)}
+		}
+		if _, err := m.app.Client.Rest.UpdateMessage(cfg.StarboardChannel, starMsg, edit); err != nil {
 			return
 		}
 		_, _ = m.app.DB.ExecContext(ctx, `UPDATE starboard_posts SET stars = ? WHERE source_message_id = ?`, stars, int64(messageID))
-	case stars >= cfg.StarThreshold() && shareable(m.app.Client.Caches, channelID, cfg.StarboardChannel):
+	case stars >= cfg.StarThreshold() && share:
 		post, err := m.app.Client.Rest.CreateMessage(cfg.StarboardChannel, discord.MessageCreate{
 			Content:         content,
 			Embeds:          []discord.Embed{starEmbed(msg)},
