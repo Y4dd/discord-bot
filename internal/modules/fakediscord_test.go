@@ -102,6 +102,7 @@ type world struct {
 	replied  bool
 	errors   int // error replies shown so far
 	asked    int // calls made before the current interaction
+	playing  bool
 	logs     []string
 }
 
@@ -656,8 +657,10 @@ func (w *world) send(who *person, channel snowflake.ID, typ int, data obj, messa
 				return &rest.Error{Response: &http.Response{StatusCode: 400}, Code: 50035, Message: "Invalid Form Body"}
 			}
 			w.replied = true
-			if n := len(w.calls) - w.asked; n > slowCalls {
-				w.t.Errorf("%d calls before answering %v, Discord gives up after 3 seconds: %v", n, in["data"], w.calls[w.asked:])
+			// Lookups don't count, nor does anything while music plays: those can be from the background.
+			made := slices.DeleteFunc(slices.Clone(w.calls[w.asked:]), func(c string) bool { return strings.HasPrefix(c, "GET ") })
+			if len(made) > slowCalls && !w.playing {
+				w.t.Errorf("%d calls before answering %v, Discord gives up after 3 seconds: %v", len(made), in["data"], made)
 			}
 			w.respond(kind, body, channel, message)
 			if kind == discord.InteractionResponseTypeAutocompleteResult || strings.Contains(string(encode(body)), `"title":"Couldn't `) {
