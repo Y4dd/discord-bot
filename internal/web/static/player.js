@@ -231,6 +231,13 @@ export class QueuePage {
     this.guild = guild;
   }
 
+  /** Skipping ahead drops the tracks in between, unless the queue loops. */
+  async jump(button, t) {
+    const { state: s, queue } = this.s, before = queue.findIndex((x) => x.id === t.id);
+    if (before > 0 && s.loop !== "queue" && !await ask({ title: `Skip to ${t.title}?`, text: `This removes the ${before === 1 ? "track" : `${before} tracks`} before it from the queue.`, confirm: "Skip to it" })) return;
+    this.s.act(button, "jump", { id: t.id });
+  }
+
   render(changed) {
     const { state: s, queue, people } = this.s;
     if (!s) return;
@@ -253,7 +260,7 @@ export class QueuePage {
 
     if (rerender) {
       refill(this.list, queue.map((t, i) => trackRow(t, i, { people, extra: " ", grip: !s.blocked, buttons: s.blocked ? [] : [
-        iconButton("play", `Play ${t.title} now`, (e) => this.s.act(e.currentTarget, "jump", { id: t.id })),
+        iconButton("play", `Skip to ${t.title}`, (e) => this.jump(e.currentTarget, t)),
         iconButton("x", `Remove ${t.title}`, (e) => this.s.act(e.currentTarget, "remove", { id: t.id })),
       ] })));
     }
