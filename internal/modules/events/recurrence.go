@@ -55,6 +55,11 @@ func NormalizeRecurrence(spec string, start time.Time) (string, error) {
 	if opt.Freq == rrule.SECONDLY || opt.Freq == rrule.MINUTELY || opt.Freq == rrule.HOURLY {
 		return "", fmt.Errorf("events can repeat at most daily")
 	}
+	for _, d := range opt.Byweekday { // rrule-go panics on these
+		if (opt.Freq == rrule.MONTHLY || len(opt.Bymonth) > 0) && (d.N() > 5 || d.N() < -5) {
+			return "", fmt.Errorf("a month has at most 5 of each weekday, so %s never happens", d)
+		}
+	}
 	return body, nil
 }
 

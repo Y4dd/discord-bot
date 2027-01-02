@@ -10,6 +10,8 @@ import (
 	"github.com/disgoorg/disgo/cache"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/Y4dd/jester/internal/guildcfg"
 )
 
 func TestShareable(t *testing.T) {
@@ -121,5 +123,25 @@ func TestSpoilersStayHidden(t *testing.T) {
 		if e.Image == nil || e.Image.URL != "https://x/b.png" {
 			t.Errorf("%s: the image that isn't a spoiler is missing", hidden.Filename)
 		}
+	}
+}
+
+// The same emoji is typed with or without an invisible U+FE0F, and Discord's reactions have their own preference.
+func TestMatches(t *testing.T) {
+	for _, c := range []struct {
+		saved, reaction string
+		want            bool
+	}{
+		{"", "⭐", true},
+		{"⭐\ufe0f", "⭐", true},
+		{"❤", "❤\ufe0f", true},
+		{"⭐", "🌟", false},
+	} {
+		if got := matches(guildcfg.Settings{StarboardEmoji: c.saved}, 0, c.reaction); got != c.want {
+			t.Errorf("saved %+q, reaction %+q: %v, want %v", c.saved, c.reaction, got, c.want)
+		}
+	}
+	if matches(guildcfg.Settings{}, 5, "⭐") {
+		t.Error("a server's own emoji named like the star counts")
 	}
 }

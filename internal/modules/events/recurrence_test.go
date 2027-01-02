@@ -24,6 +24,7 @@ func TestNormalizeRecurrence(t *testing.T) {
 		"biweekly":                   "FREQ=WEEKLY;INTERVAL=2",
 		"monthly-nth":                "FREQ=MONTHLY;BYDAY=+2TU",
 		"rrule:freq=weekly;byday=mo": "FREQ=WEEKLY;BYDAY=MO",
+		"FREQ=YEARLY;BYDAY=20MO":     "FREQ=YEARLY;BYDAY=20MO",
 	}
 	for in, want := range cases {
 		got, err := NormalizeRecurrence(in, start)
@@ -35,7 +36,8 @@ func TestNormalizeRecurrence(t *testing.T) {
 	if got, _ := NormalizeRecurrence("monthly-nth", time.Date(2026, 10, 29, 0, 0, 0, 0, time.UTC)); got != "FREQ=MONTHLY;BYDAY=-1TH" {
 		t.Errorf("5th weekday = %q", got)
 	}
-	for _, bad := range []string{"fortnightly", "FREQ=HOURLY", "DTSTART:20260101T000000Z;FREQ=DAILY", "FREQ=NOPE"} {
+	for _, bad := range []string{"fortnightly", "FREQ=HOURLY", "DTSTART:20260101T000000Z;FREQ=DAILY", "FREQ=NOPE",
+		"FREQ=MONTHLY;BYDAY=+9MO", "FREQ=YEARLY;BYMONTH=1;BYDAY=-9MO"} {
 		if _, err := NormalizeRecurrence(bad, start); err == nil {
 			t.Errorf("NormalizeRecurrence(%q) expected error", bad)
 		}

@@ -21,7 +21,10 @@ func TestParseEmoji(t *testing.T) {
 	if e, ok := ParseEmoji("<a:dance:123456789012345678>"); !ok || !e.Animated {
 		t.Errorf("animated emoji: %+v %v", e, ok)
 	}
-	for _, bad := range []string{"", "not an emoji at all", "hello", "<:broken:abc>"} {
+	if _, ok := ParseEmoji("1️⃣"); !ok {
+		t.Error("the keycap 1 is an emoji")
+	}
+	for _, bad := range []string{"", "not an emoji at all", "hello", "<:broken:abc>", "1", "!"} {
 		if _, ok := ParseEmoji(bad); ok {
 			t.Errorf("ParseEmoji(%q) should fail", bad)
 		}
