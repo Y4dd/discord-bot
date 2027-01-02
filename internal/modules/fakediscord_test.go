@@ -941,6 +941,13 @@ func (w *world) due(match string) {
 	w.app.Scheduler.RunDue(context.Background())
 }
 
+// sent returns every message so far.
+func (w *world) sent() []obj {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.messages)
+}
+
 func (w *world) inChannel(channel snowflake.ID) []obj {
 	w.mu.Lock()
 	defer w.mu.Unlock()

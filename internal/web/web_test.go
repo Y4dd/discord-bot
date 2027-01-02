@@ -348,6 +348,14 @@ func TestCases(t *testing.T) {
 		TargetID: 400000000000000001, ModeratorID: demo.Owner}); err != nil {
 		t.Fatal(err)
 	}
+	if err := moderation.NewCaseStore(c.env.App.DB).Create(t.Context(), &moderation.Case{GuildID: demo.Guild, Action: moderation.ActionWarn,
+		TargetID: demo.Owner, ModeratorID: demo.Member, Reason: "theirs"}); err != nil {
+		t.Fatal(err)
+	}
+	own := c.want(200, "GET", guild+"/cases?action=warn", "")["cases"].([]any)[0].(map[string]any)
+	path := fmt.Sprintf("%s/cases/%v", guild, own["no"])
+	c.want(400, "POST", path+"/revoke", "") // nobody changes their own record
+	c.want(400, "PATCH", path, `{"reason":"nothing"}`)
 	locked := c.want(200, "GET", guild+"/cases?action=lock", "")["cases"].([]any)[0].(map[string]any)
 	if name := locked["target"].(map[string]any)["name"].(string); !strings.HasPrefix(name, "#") || name == "#unknown-channel" {
 		t.Errorf("a locked channel is shown as %q", name)
