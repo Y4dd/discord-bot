@@ -152,6 +152,7 @@ Start this early: the occurrence rollover takes a few minutes.
 - [ ] 4.9 `/event create location:Online` (no channel) → external event. Start next week, Repeat = **Monthly (same weekday)**
   → "Repeats: Monthly on the second Tuesday" (or whichever matches your date).
 - [ ] 4.10 `/event create` with no channel and no location → error asking for one.
+- [ ] 4.10a Take **Manage Events** from the bot, `/event create location:x` → refused before the form opens. Give it back.
 - [ ] 4.11 Start in the past → "must be in the future". Start `next friday` → format error. Duration `9d` → "at most 7 days".
   Each time, **Fix it** opens the form again with everything you typed still in it.
 - [ ] 4.12 `/event create location:x custom_repeat:FREQ=WEEKLY;BYDAY=MO,WE` → the form has **no** Repeat dropdown.
@@ -291,6 +292,7 @@ Threshold is 2 from step 1.6.
 
 - [ ] 10.1 `/poll question:Lunch? options:Pizza | Tacos | Sushi hours:1` → a native Discord poll you can vote in.
 - [ ] 10.2 `options:OnlyOne` → error (2–10 answers). `multiple:true` → you can select several.
+- [ ] 10.3 As the **member**, `/poll` in a channel where they can't send messages (or without **Create Polls**) → refused.
 
 ---
 
@@ -303,6 +305,8 @@ Threshold is 2 from step 1.6.
 - [ ] 11.4 Create 2 reminders 10 minutes ahead. `/remind list` → both listed. `/remind cancel id:` → autocomplete shows them. Cancel one → gone from the list.
 - [ ] 11.5 The member can't see or cancel *your* reminders (their `/remind list` is empty).
 - [ ] 11.6 `when:yesterday` → error. `when:2y` → error.
+- [ ] 11.6a As the **member**, `/remind me` in a channel where they can't send messages → refused, but `dm:True` works.
+- [ ] 11.6b Set a 2-minute reminder in a test channel and delete the channel → the reminder arrives in DMs.
 - [ ] 11.7 Set a 2-minute reminder, restart the bot → still fires.
 
 ---

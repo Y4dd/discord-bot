@@ -158,6 +158,10 @@ func (m *Module) Jobs() map[string]scheduler.HandlerFunc {
 // ---- create ----
 
 func (m *Module) create(d discord.SlashCommandInteractionData, e *handler.CommandEvent) error {
+	// Checked before the form opens, so nobody fills it in for nothing.
+	if p := e.AppPermissions(); p != nil && !p.Has(discord.PermissionManageEvents) && !p.Has(discord.PermissionCreateEvents) {
+		return app.Errorf("I need the **Manage Events** permission to create events.")
+	}
 	// Dates are typed in the creator's own timezone; Discord timestamps then show them
 	// in every viewer's local time.
 	tz, src, err := m.app.UserTimezone(e.Ctx, *e.GuildID(), e.User().ID)

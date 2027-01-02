@@ -623,6 +623,7 @@ func testEventChanges(w *world) {
 	w.mu.Unlock()
 	w.due("event:2:end")
 	w.posted(general, "couldn't create the next **Chess**")
+	w.refused(w.run(owner, general, "/event create", obj{"location": "x"}), "Manage Events")
 	w.eventually("the bot tries as well when it hears that the event ended", func() bool {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -914,6 +915,27 @@ func testReminders(w *world) {
 	if !strings.Contains(sent, "private two") || strings.Contains(string(encode(w.inChannel(general))), "private two") {
 		w.t.Error("a private reminder didn't arrive in DMs only")
 	}
+
+	// Members can't have the bot write where they can't, and a reminder outlives its channel.
+	muted := &person{id: member.id, name: member.name, perms: basic &^ discord.PermissionSendMessages}
+	w.refused(w.run(muted, general, "/remind me", obj{"when": "2m", "text": "x"}), "dm:True")
+	w.ok(muted, "/remind me", obj{"when": "2m", "text": "x", "dm": true})
+	const thread, room = snowflake.ID(97), snowflake.ID(98)
+	w.addChannel(obj{"id": thread, "type": 11, "name": "thread", "parent_id": general, "thread_metadata": obj{}})
+	w.refused(w.run(member, thread, "/remind me", obj{"when": "2m", "text": "x"}), "can't send messages")
+	talker := &person{id: member.id, name: member.name, perms: discord.PermissionSendMessagesInThreads}
+	w.okIn(talker, thread, "/remind me", obj{"when": "2m", "text": "x"})
+	w.addChannel(obj{"id": room, "type": 0, "name": "room"})
+	w.okIn(member, room, "/remind me", obj{"when": "2m", "text": "outlives the channel"})
+	w.mu.Lock()
+	delete(w.channels, room)
+	w.mu.Unlock()
+	w.due("reminders.fire")
+	w.mu.Lock()
+	sent = string(encode(w.messages))
+	w.mu.Unlock()
+	w.says(sent, "outlives the channel")
+
 	w.ok(member, "/remind me", obj{"when": "1h", "text": "later"})
 	got := w.complete(member, "/remind cancel", "id", "")
 	if len(got) != 1 {
@@ -1012,6 +1034,9 @@ func testBirthdays(w *world) {
 func testRest(w *world) {
 	w.ok(owner, "/poll", obj{"question": "Lunch?", "options": "Pizza | Tacos | Sushi", "hours": 1})
 	w.refused(w.run(owner, general, "/poll", obj{"question": "Lunch?", "options": "Only"}), "")
+	for want, perms := range map[string]discord.Permissions{"can't send messages": discord.PermissionSendPolls, "Create Polls": discord.PermissionSendMessages} {
+		w.refused(w.run(&person{id: member.id, name: member.name, perms: perms}, general, "/poll", obj{"question": "?", "options": "a | b"}), want)
+	}
 	w.says(w.ok(member, "/ask", obj{"question": "Capital of France?"}), "Paris")
 	w.refused(w.run(member, general, "/ask", obj{"question": "Again?"}), "wait")
 	w.chat(member, general, "some chat")

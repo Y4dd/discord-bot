@@ -108,6 +108,20 @@ func actionName(e *handler.InteractionEvent) string {
 	return "do that"
 }
 
+// RequireCanPost refuses members who may not write in the current channel, so they can't have the bot post for them.
+func RequireCanPost(e *handler.CommandEvent) error {
+	need := discord.PermissionSendMessages
+	switch e.Channel().Type() {
+	case discord.ChannelTypeGuildNewsThread, discord.ChannelTypeGuildPublicThread, discord.ChannelTypeGuildPrivateThread:
+		need = discord.PermissionSendMessagesInThreads
+	}
+	// Discord computes these for the current channel.
+	if member := e.Member(); member == nil || !member.Permissions.Has(need) {
+		return Errorf("You can't send messages in this channel, so I can't post here for you.")
+	}
+	return nil
+}
+
 // RequireGuild returns an error when the interaction is not in a guild.
 func RequireGuild(e *handler.InteractionEvent) error {
 	if e.GuildID() == nil {

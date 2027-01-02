@@ -654,6 +654,9 @@ func (w *world) send(who *person, channel snowflake.ID, typ int, data obj, messa
 	if message != nil {
 		in["message"] = message
 	}
+	if w.noEvents {
+		in["app_permissions"] = fmt.Sprint(int64(discord.PermissionsAll &^ (discord.PermissionManageEvents | discord.PermissionCreateEvents | discord.PermissionAdministrator)))
+	}
 	raw := encode(in)
 	w.replied, w.modal, w.choices, w.errors, w.asked = false, nil, nil, 0, len(w.calls)
 	w.mu.Unlock()
