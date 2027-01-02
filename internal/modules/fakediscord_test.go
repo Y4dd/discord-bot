@@ -114,6 +114,7 @@ type world struct {
 	noUnban   bool          // the bot may not lift bans
 	noArchive bool          // threads can't be archived because Discord has problems
 	noRoles   bool          // roles can't be given because Discord has problems
+	onLookup  func()        // called once, before the next lookup of a member is answered
 	forbid    string        // requests containing this are refused
 	noHistory bool          // old messages can't be read because Discord has problems
 	holdEdits chan struct{} // while set, edits of messages wait for it to close, as when there are too many
@@ -335,6 +336,12 @@ func (w *world) RoundTrip(r *http.Request) (*http.Response, error) {
 	if hold := w.holdEdits; hold != nil && r.Method == "PATCH" && strings.HasPrefix(path, "channels/") && strings.Contains(path, "/messages/") {
 		w.mu.Unlock()
 		<-hold
+		w.mu.Lock()
+	}
+	if f := w.onLookup; f != nil && r.Method == "GET" && strings.Contains(path, "/members/") {
+		w.onLookup = nil
+		w.mu.Unlock()
+		f()
 		w.mu.Lock()
 	}
 	defer w.mu.Unlock()
